@@ -152,6 +152,17 @@ def is_invariant_denied(e: EntityFacts, never_labels: frozenset[str]) -> bool:
     return bool(e.labels & never_labels)
 
 
+def deny_reason(policy: Policy, rule: str, e: EntityFacts) -> str:
+    """Why a denied entity is denied, in the panel's terms (not shown to agents, P5)."""
+    if rule == "invariant":
+        if e.own:
+            return "mcpguard"
+        if e.labels & policy.never_labels:
+            return "never_label"
+        return "denied_domain"
+    return "unlabelled" if rule == "default" else "profile_rule"
+
+
 def entity_tier(policy: Policy, profile: Profile, verb: str, e: EntityFacts) -> tuple[Tier, str]:
     """Tier for one entity: default deny; last matching rule in allow, ask, deny order wins."""
     if is_invariant_denied(e, policy.never_labels):

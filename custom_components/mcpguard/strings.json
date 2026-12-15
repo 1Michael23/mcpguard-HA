@@ -25,7 +25,7 @@
       },
       "preview": {
         "title": "Review",
-        "description": "Claude will read {read} entities, switch {control} directly and ask before switching {ask}. Untick anything agents should not touch (for example plugs on a server rack).",
+        "description": "Claude will read {read} entities, switch {control} directly and ask before switching {ask} ({summary}). Settings and diagnostic entities are never labelled. Untick anything agents should not touch, for example plugs on a server rack: rows that can switch things are listed first.",
         "data": { "entities": "Entities to label" }
       }
     },

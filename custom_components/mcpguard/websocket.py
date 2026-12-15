@@ -20,9 +20,9 @@ from homeassistant.components import websocket_api
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
 
-from .const import DOMAIN
+from .const import CONF_LABELS, DOMAIN
 from .facts import FactsBuilder
-from .policy.engine import CONTROL, READ, Tier, entity_tier
+from .policy.engine import CONTROL, READ, Tier, deny_reason, entity_tier
 from .policy.schema import profile_tools
 from .readfilter import sanitize_text
 from .runtime import Runtime
@@ -283,6 +283,7 @@ async def ws_tokens_create_static(
         vol.Optional("until"): str,
         vol.Optional("client"): str,
         vol.Optional("decision"): str,
+        vol.Optional("tool"): str,
         vol.Optional("entity_id"): str,
         vol.Optional("limit", default=100): vol.All(int, vol.Range(1, 500)),
     }
@@ -299,9 +300,12 @@ def ws_audit_query(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
                 until=msg.get("until"),
                 client=msg.get("client"),
                 decision=msg.get("decision"),
+                tool=msg.get("tool"),
                 entity_id=msg.get("entity_id"),
                 limit=msg["limit"],
-            )
+            ),
+            # Distinct values across the whole log, for the panel's filter menus.
+            "facets": rt.audit.facets(),
         },
     )
 
@@ -322,15 +326,20 @@ def ws_policy_preview(hass: HomeAssistant, connection: websocket_api.ActiveConne
         return
     fb = FactsBuilder(hass)
     out: dict[str, dict[str, list[str]]] = {READ: {}, CONTROL: {}}
+    hidden: dict[str, int] = {}
     for state in hass.states.async_all():
         if not fb.usable(state.entity_id):
+            hidden["ha_hidden"] = hidden.get("ha_hidden", 0) + 1  # disabled or hidden in Home Assistant
             continue
         facts = fb.facts(state.entity_id)
         for verb in (READ, CONTROL):
-            tier, _ = entity_tier(rt.policy, profile, verb, facts)
+            tier, rule = entity_tier(rt.policy, profile, verb, facts)
             if tier is Tier.ASK and not profile.ask_tier:
                 tier = Tier.DENY  # asks become denies without an ask tier (§10.6)
             out[verb].setdefault(tier.label, []).append(state.entity_id)
+            if verb == READ and tier is Tier.DENY:
+                reason = deny_reason(rt.policy, rule, facts)
+                hidden[reason] = hidden.get(reason, 0) + 1
     connection.send_result(
         msg["id"],
         {
@@ -338,6 +347,10 @@ def ws_policy_preview(hass: HomeAssistant, connection: websocket_api.ActiveConne
             "read": {k: sorted(v) for k, v in out[READ].items() if k != "deny"},
             "control": {k: sorted(v) for k, v in out[CONTROL].items() if k != "deny"},
             "scripts": [{"entity_id": s.entity_id, "tier": s.tier.label} for s in profile.scripts],
+            # Counts of entities this profile cannot see, by reason (admin panel only).
+            "hidden": hidden,
+            # role -> label_id, so the panel can link to HA's Entities page filtered by label.
+            "labels": dict(rt.entry.options.get(CONF_LABELS, {})),
         },
     )
 

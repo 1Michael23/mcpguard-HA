@@ -776,10 +776,10 @@ Read tools apply the same function per entity and silently omit denied entities.
 | Preset | Applies |
 |---|---|
 | Look only | `AI read` on lights, switches, fans, climate, humidifiers, and sensors/binary sensors with device classes temperature, humidity, power, energy, illuminance, CO2, PM2.5, door, window, motion, moisture |
-| Lights and climate | Look only, plus `AI control` on lights, fans and climate; `AI ask` on switches |
+| Lights and climate | Look only, plus `AI control` on lights, fans and climate; `AI ask` on smart plugs (switch device class `outlet`). Other switches stay `AI read` |
 | Custom | Creates labels only |
 
-Presets never label entities in always-denied domains, and the preview step lets the owner untick entities (for example, plugs on the server rack) before applying.
+Presets never label entities in always-denied domains, nor configuration or diagnostic entities (`entity_category` set): those are device settings such as camera detection or overtemperature protection, not things to switch. Switches are only asked about when they are plugs because integrations expose many other switches (firewall rules, Wi-Fi, printer settings); the first real-instance run labelled 133 switches `AI ask`. The preview step summarises the result per role and domain, lists ask and control rows first with friendly names, and lets the owner untick entities (for example, plugs on the server rack) before applying.
 
 ---
 

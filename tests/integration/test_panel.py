@@ -344,3 +344,62 @@ async def test_subscribe_cleanup_on_unload_sends_reload(
     # The client can still acknowledge its subscription without an error.
     unsub = await _ws_command(ws, {"type": "unsubscribe_events", "subscription": sub["id"]})
     assert unsub["success"] is True
+
+
+async def test_audit_query_tool_filter_and_facets(
+    hass: HomeAssistant, guard: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    from custom_components.mcpguard.audit import FACET_LIMIT, AuditRecord
+
+    rt = hass.data[DOMAIN]
+    rt.audit.records.extend(
+        [
+            AuditRecord(event="tool_call", tool="whoami", client="Claude", decision="allow", outcome="ok"),
+            AuditRecord(event="tool_call", tool="get_state", client="Claude Code", decision="allow", outcome="ok"),
+            *(
+                AuditRecord(event="tool_call", tool=f"junk_{i:03}", client="Claude", outcome="unknown_tool")
+                for i in range(80)
+            ),
+        ]
+    )
+    ws = await hass_ws_client(hass)
+    result = (await _ws_command(ws, {"type": f"{DOMAIN}/audit/query", "tool": "get_state"}))["result"]
+    assert [r["client"] for r in result["records"]] == ["Claude Code"]
+    facets = result["facets"]
+    assert facets["clients"] == ["Claude", "Claude Code"]
+    assert len(facets["tools"]) == FACET_LIMIT  # junk names cannot flood the menu
+    assert "get_state" in facets["tools"]
+
+
+async def test_policy_preview_explains_hidden_entities(
+    hass: HomeAssistant, guard: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    reg = er.async_get(hass)
+
+    def add(entity_id: str, labels: set[str] | None = None, **kw: Any) -> None:
+        domain, object_id = entity_id.split(".")
+        reg.async_get_or_create(domain, "test", object_id, suggested_object_id=object_id, **kw)
+        if labels:
+            reg.async_update_entity(entity_id, labels=labels)
+        hass.states.async_set(entity_id, "on")
+
+    ws = await hass_ws_client(hass)
+    request = {"type": f"{DOMAIN}/policy/preview", "profile": "claude_chat"}
+    before = (await _ws_command(ws, request))["result"]["hidden"]  # the test HA's own entities (zone.home, ...)
+    add("light.desk", {"ai_control"})
+    add("lock.front", {"ai_read"})  # always-denied domain
+    add("switch.rack", {"ai_control", "ai_never"})  # AI never wins
+    add("light.unlabelled")
+    add("light.hidden", {"ai_read"}, hidden_by=er.RegistryEntryHider.USER)
+    preview = (await _ws_command(ws, request))["result"]
+    assert preview["read"] == {"allow": ["light.desk"]}
+    assert preview["control"] == {"allow": ["light.desk"]}
+    added = {k: v - before.get(k, 0) for k, v in preview["hidden"].items()}
+    assert {k: v for k, v in added.items() if v} == {
+        "denied_domain": 1,
+        "never_label": 1,
+        "unlabelled": 1,
+        "ha_hidden": 1,
+    }
+    assert before["mcpguard"] == 4  # the kill switch and three sensors
+    assert preview["labels"]["ai_read"] == "ai_read"

@@ -98,6 +98,13 @@ interface PreviewResponse {
   read: Record<string, string[]>;
   control: Record<string, string[]>;
   scripts: { entity_id: string; tier: string }[];
+  hidden: Record<string, number>;
+  labels: Record<string, string>;
+}
+
+interface AuditResponse {
+  records: AuditRecord[];
+  facets: { clients: string[]; tools: string[] };
 }
 
 interface SelectOption {
@@ -171,6 +178,36 @@ function ruleText(rule: string): string {
   return rule.replaceAll("_", " ");
 }
 
+const PROFILE_NAMES: Record<string, string> = {
+  claude_chat: "Claude chat",
+  claude_code: "Claude Code",
+  log_agent: "Log agent",
+};
+
+function profileName(name: string): string {
+  return PROFILE_NAMES[name] ?? humanize(name);
+}
+
+// Why entities are invisible to a profile (`hidden` in mcpguard/policy/preview).
+const HIDDEN_REASONS: { key: string; title: string; text: string }[] = [
+  { key: "unlabelled", title: "Not labelled", text: "No AI label gives this profile access. Default deny." },
+  { key: "denied_domain", title: "Always denied", text: "Locks, alarms, cameras, people and trackers, scripts, automations, helpers and other sensitive domains." },
+  { key: "never_label", title: "Labelled AI never", text: "Blocked for every profile, whatever else it is labelled." },
+  { key: "profile_rule", title: "Denied by this profile", text: "A deny rule in the profile matches." },
+  { key: "ha_hidden", title: "Hidden or disabled in Home Assistant", text: "Agents never see these." },
+  { key: "mcpguard", title: "MCP Guard itself", text: "The kill switch and MCP Guard sensors." },
+];
+
+const LABEL_LINKS: { role: string; name: string }[] = [
+  { role: "ai_read", name: "AI read" },
+  { role: "ai_control", name: "AI control" },
+  { role: "ai_ask", name: "AI ask" },
+  { role: "ai_never", name: "AI never" },
+];
+
+// Above this many entities in one domain, its group starts collapsed.
+const GROUP_COLLAPSE_AT = 12;
+
 function humanize(value: string): string {
   const text = value.replaceAll("_", " ").trim();
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : value;
@@ -207,6 +244,11 @@ class McpGuardPanel extends LitElement {
     _status: { state: true },
     _copiedConnect: { state: true },
     _toggling: { state: true },
+    _clientFilter: { state: true },
+    _toolFilter: { state: true },
+    _entityFilter: { state: true },
+    _facets: { state: true },
+    _permSearch: { state: true },
   };
 
   declare hass: HomeAssistant | undefined;
@@ -238,6 +280,11 @@ class McpGuardPanel extends LitElement {
   declare _status: StatusInfo | undefined;
   declare _copiedConnect: string;
   declare _toggling: boolean;
+  declare _clientFilter: string;
+  declare _toolFilter: string;
+  declare _entityFilter: string;
+  declare _facets: { clients: string[]; tools: string[] };
+  declare _permSearch: string;
 
   private _connected = false;
   private _loadRequested = false;
@@ -276,6 +323,11 @@ class McpGuardPanel extends LitElement {
     this._status = undefined;
     this._copiedConnect = "";
     this._toggling = false;
+    this._clientFilter = "all";
+    this._toolFilter = "all";
+    this._entityFilter = "";
+    this._facets = { clients: [], tools: [] };
+    this._permSearch = "";
   }
 
   override connectedCallback(): void {
@@ -365,6 +417,13 @@ class McpGuardPanel extends LitElement {
       window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
     }
     if (this.hass) void this._load(true);
+  }
+
+  /** Navigate inside Home Assistant without a page reload. */
+  private _goTo(event: Event, path: string): void {
+    event.preventDefault();
+    window.history.pushState({ from: window.location.pathname }, "", path);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
   }
 
   private _ensureLoaded(): void {
@@ -512,9 +571,14 @@ class McpGuardPanel extends LitElement {
       } else if (this._tab === "activity") {
         const query: Record<string, unknown> = { type: "mcpguard/audit/query", limit: 100 };
         if (this._decisionFilter !== "all") query.decision = this._decisionFilter;
-        const result = await hass.callWS<{ records: AuditRecord[] }>(query);
+        if (this._clientFilter !== "all") query.client = this._clientFilter;
+        if (this._toolFilter !== "all") query.tool = this._toolFilter;
+        const entity = this._entityFilter.trim().toLowerCase();
+        if (entity) query.entity_id = entity;
+        const result = await hass.callWS<AuditResponse>(query);
         if (seq !== this._seq) return;
         this._records = result.records;
+        this._facets = result.facets ?? { clients: [], tools: [] };
         this._loadError = "";
       } else {
         const profiles = await hass.callWS<ProfilesResponse>({ type: "mcpguard/profiles/list" });
@@ -728,6 +792,48 @@ class McpGuardPanel extends LitElement {
     void this._load(true);
   }
 
+  private _onFacetSelected(which: "client" | "tool", event: SelectEvent): void {
+    event.stopPropagation();
+    const value = event.detail.value;
+    if (typeof value !== "string") return;
+    if (which === "client") {
+      if (value === this._clientFilter) return;
+      this._clientFilter = value;
+    } else {
+      if (value === this._toolFilter) return;
+      this._toolFilter = value;
+    }
+    void this._load(false);
+  }
+
+  private _entityFilterTimer: number | undefined;
+
+  private _onEntityFilterInput(event: Event): void {
+    this._entityFilter = (event.target as HTMLInputElement).value ?? "";
+    if (this._entityFilterTimer !== undefined) window.clearTimeout(this._entityFilterTimer);
+    this._entityFilterTimer = window.setTimeout(() => {
+      this._entityFilterTimer = undefined;
+      void this._load(false);
+    }, 400);
+  }
+
+  private _clearActivityFilters(): void {
+    this._decisionFilter = "all";
+    this._clientFilter = "all";
+    this._toolFilter = "all";
+    this._entityFilter = "";
+    void this._load(false);
+  }
+
+  private _activityFiltered(): boolean {
+    return (
+      this._decisionFilter !== "all" ||
+      this._clientFilter !== "all" ||
+      this._toolFilter !== "all" ||
+      this._entityFilter.trim() !== ""
+    );
+  }
+
   private _onDecisionFilterSelected(event: SelectEvent): void {
     event.stopPropagation();
     const value = event.detail.value;
@@ -823,7 +929,7 @@ class McpGuardPanel extends LitElement {
     const fields: [string, unknown][] = [
       ["Time", this._formatTime(record.ts)],
       ["Client", record.client],
-      ["Profile", record.profile],
+      ["Profile", record.profile ? profileName(record.profile) : null],
       ["Tool", record.tool],
       ["Decision", record.decision ? DECISION_LABEL[record.decision] ?? record.decision : null],
       ["Rule", record.rule ? ruleText(record.rule) : null],
@@ -901,7 +1007,7 @@ class McpGuardPanel extends LitElement {
             <span class="badge ask">Pending</span>
           </div>
           <div class="row-meta">
-            Profile ${request.profile} · Check the phone prompt or approve here with code
+            Profile ${profileName(request.profile)} · Check the phone prompt or approve here with code
             <span class="code">${request.words}</span>
           </div>
         </div>
@@ -939,7 +1045,7 @@ class McpGuardPanel extends LitElement {
     if (isStatic) meta.push("No approval prompts");
     const profileOptions: SelectOption[] = this._profiles.map((profile) => ({
       value: profile.name,
-      label: profile.name,
+      label: profileName(profile.name),
       secondary: profile.ask_tier ? "Approvals enabled" : "No approval prompts",
       disabled: isStatic && profile.ask_tier,
     }));
@@ -1073,6 +1179,12 @@ class McpGuardPanel extends LitElement {
     `;
   }
 
+  /** Facet values as options; keep the current value even if it has scrolled out of the log. */
+  private _facetOptions(values: string[], current: string): SelectOption[] {
+    const all = current !== "all" && !values.includes(current) ? [current, ...values] : values;
+    return all.map((value) => ({ value, label: value }));
+  }
+
   private _renderActivityRecord(record: AuditRecord) {
     const tone = this._recordTone(record);
     // Only decisions get a badge; for other events the title already says what happened.
@@ -1124,24 +1236,54 @@ class McpGuardPanel extends LitElement {
               <h2 class="card-title">Activity</h2>
               <p class="card-subtitle">Recent tool calls and access events.</p>
             </div>
-            <div class="head-actions">
-              <ha-select
-                class="filter-select"
-                label="Show"
-                .options=${options}
-                .value=${this._decisionFilter}
-                @selected=${this._onDecisionFilterSelected}
-              ></ha-select>
-              <ha-button appearance="plain" ?disabled=${this._records.length === 0} @click=${this._exportActivity}>
-                <ha-icon slot="start" icon="mdi:download"></ha-icon>
-                Export
-              </ha-button>
-            </div>
+            <ha-button appearance="plain" ?disabled=${this._records.length === 0} @click=${this._exportActivity}>
+              <ha-icon slot="start" icon="mdi:download"></ha-icon>
+              Export
+            </ha-button>
+          </div>
+          <div class="filters">
+            <ha-select
+              class="filter-select"
+              label="Decision"
+              .options=${options}
+              .value=${this._decisionFilter}
+              @selected=${this._onDecisionFilterSelected}
+            ></ha-select>
+            <ha-select
+              class="filter-select"
+              label="Client"
+              .options=${[
+                { value: "all", label: "All clients" },
+                ...this._facetOptions(this._facets.clients, this._clientFilter),
+              ]}
+              .value=${this._clientFilter}
+              @selected=${(event: SelectEvent) => this._onFacetSelected("client", event)}
+            ></ha-select>
+            <ha-select
+              class="filter-select"
+              label="Tool"
+              .options=${[
+                { value: "all", label: "All tools" },
+                ...this._facetOptions(this._facets.tools, this._toolFilter),
+              ]}
+              .value=${this._toolFilter}
+              @selected=${(event: SelectEvent) => this._onFacetSelected("tool", event)}
+            ></ha-select>
+            <ha-input
+              class="filter-input"
+              label="Entity"
+              placeholder="light.kitchen"
+              .value=${this._entityFilter}
+              @input=${this._onEntityFilterInput}
+            ></ha-input>
+            ${this._activityFiltered()
+              ? html`<ha-button appearance="plain" size="s" @click=${this._clearActivityFilters}>Clear</ha-button>`
+              : nothing}
           </div>
           <div class="card-body">
             ${this._records.length === 0
-              ? this._decisionFilter !== "all"
-                ? this._renderEmpty("mdi:filter-variant", "No matching activity", "Try another decision filter.")
+              ? this._activityFiltered()
+                ? this._renderEmpty("mdi:filter-variant", "No matching activity", "Try other filters, or clear them.")
                 : this._renderEmpty(
                     "mdi:history",
                     "No activity yet",
@@ -1167,24 +1309,101 @@ class McpGuardPanel extends LitElement {
     `;
   }
 
+  private _matchesSearch(entityId: string): boolean {
+    const query = this._permSearch.trim().toLowerCase();
+    if (!query) return true;
+    return entityId.includes(query) || this._entityName(entityId).toLowerCase().includes(query);
+  }
+
   private _renderTierGroups(data: Record<string, string[]>, emptyText: string) {
     const tiers = ["allow", "ask"].filter((tier) => (data[tier]?.length ?? 0) > 0);
     if (tiers.length === 0) {
       return html`<div class="empty small">${emptyText}</div>`;
     }
+    const searching = this._permSearch.trim() !== "";
     return html`
       ${tiers.map((tier) => {
-        const entities = [...(data[tier] ?? [])].sort();
+        const all = data[tier] ?? [];
+        const matches = all.filter((entityId) => this._matchesSearch(entityId)).sort();
+        const byDomain = new Map<string, string[]>();
+        for (const entityId of matches) {
+          const domain = entityId.split(".")[0] ?? "";
+          byDomain.set(domain, [...(byDomain.get(domain) ?? []), entityId]);
+        }
+        const groups = [...byDomain.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
         return html`
           <section class="tier-group">
             <div class="section-label">
               <span class="badge ${tier}">${tier === "allow" ? "Allowed" : "Needs approval"}</span>
-              <span class="count">${entities.length}</span>
+              <span class="count">${searching ? `${matches.length} of ${all.length}` : all.length}</span>
             </div>
-            <div class="entity-grid">${entities.map((entityId) => this._renderEntity(entityId))}</div>
+            ${groups.length === 0
+              ? html`<div class="empty small">No matches.</div>`
+              : groups.map(
+                  ([domain, ids]) => html`
+                    <ha-expansion-panel
+                      outlined
+                      class="domain-group"
+                      .header=${`${humanize(domain)} · ${ids.length}`}
+                      .expanded=${searching || ids.length <= GROUP_COLLAPSE_AT}
+                    >
+                      <div class="entity-grid">${ids.map((entityId) => this._renderEntity(entityId))}</div>
+                    </ha-expansion-panel>
+                  `,
+                )}
           </section>
         `;
       })}
+    `;
+  }
+
+  private _renderHidden(preview: PreviewResponse) {
+    const hidden = preview.hidden ?? {};
+    const rows = HIDDEN_REASONS.filter((reason) => (hidden[reason.key] ?? 0) > 0);
+    if (rows.length === 0) return nothing;
+    const total = rows.reduce((sum, reason) => sum + (hidden[reason.key] ?? 0), 0);
+    return html`
+      <ha-card>
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Hidden from this profile</h2>
+            <p class="card-subtitle">
+              ${total} ${total === 1 ? "entity" : "entities"} this profile cannot see. Agents are not told these exist.
+            </p>
+          </div>
+        </div>
+        <div class="card-body">
+          ${rows.map(
+            (reason) => html`
+              <div class="row">
+                <div class="row-main">
+                  <div class="row-title">
+                    <span>${reason.title}</span>
+                    <span class="count">${hidden[reason.key]}</span>
+                  </div>
+                  <div class="row-meta">${reason.text}</div>
+                </div>
+              </div>
+            `,
+          )}
+        </div>
+      </ha-card>
+    `;
+  }
+
+  private _renderLabelLinks(labels: Record<string, string>) {
+    const links = LABEL_LINKS.filter((link) => labels[link.role]);
+    if (links.length === 0) return nothing;
+    return html`
+      <div class="label-links">
+        <span class="hint-inline">Change access with labels in Home Assistant:</span>
+        ${links.map((link) => {
+          const path = `/config/entities?label=${encodeURIComponent(labels[link.role] ?? "")}`;
+          return html`<a class="label-link" href=${path} @click=${(event: Event) => this._goTo(event, path)}
+            >${link.name}</a
+          >`;
+        })}
+      </div>
     `;
   }
 
@@ -1193,7 +1412,7 @@ class McpGuardPanel extends LitElement {
     const preview = this._preview;
     const profileOptions: SelectOption[] = this._profiles.map((item) => ({
       value: item.name,
-      label: item.name,
+      label: profileName(item.name),
       secondary: item.ask_tier ? "Approvals enabled" : "No approval prompts",
     }));
     return html`
@@ -1225,6 +1444,16 @@ class McpGuardPanel extends LitElement {
                         </p>
                       `
                     : nothing}
+                  ${preview ? this._renderLabelLinks(preview.labels ?? {}) : nothing}
+                  <ha-input
+                    class="perm-search"
+                    label="Search entities"
+                    placeholder="Name or entity ID"
+                    .value=${this._permSearch}
+                    @input=${(event: Event) => {
+                      this._permSearch = (event.target as HTMLInputElement).value ?? "";
+                    }}
+                  ></ha-input>
                 `}
           </div>
         </ha-card>
@@ -1243,7 +1472,10 @@ class McpGuardPanel extends LitElement {
                 <div class="card-head">
                   <div>
                     <h2 class="card-title">Control access</h2>
-                    <p class="card-subtitle">Entities this profile can act on.</p>
+                    <p class="card-subtitle">
+                      What this profile will be allowed to switch. This version of MCP Guard has no control tools
+                      yet, so agents cannot change anything.
+                    </p>
                   </div>
                 </div>
                 <div class="card-body">${this._renderTierGroups(preview.control, "No controllable entities.")}</div>
@@ -1278,6 +1510,7 @@ class McpGuardPanel extends LitElement {
                     </ha-card>
                   `
                 : nothing}
+              ${this._renderHidden(preview)}
               <div class="security-note">
                 <ha-icon icon="mdi:lock-outline"></ha-icon>
                 <span>
@@ -1323,7 +1556,7 @@ class McpGuardPanel extends LitElement {
     if (!this._createOpen) return nothing;
     const options: SelectOption[] = this._noAskProfiles().map((profile) => ({
       value: profile.name,
-      label: profile.name,
+      label: profileName(profile.name),
       secondary: "No approval prompts",
     }));
     const created = Boolean(this._createdToken);
@@ -1349,18 +1582,15 @@ class McpGuardPanel extends LitElement {
               `
             : html`
                 <div class="field">
-                  <label class="field-label" for="mcpguard-static-name">Name</label>
-                  <input
-                    id="mcpguard-static-name"
-                    type="text"
-                    maxlength="64"
+                  <ha-input
+                    label="Name"
                     placeholder="e.g. Nightly automation"
+                    maxlength="64"
                     autocomplete="off"
-                    spellcheck="false"
                     autofocus
                     .value=${this._createName}
                     @input=${(event: Event) => {
-                      this._createName = (event.target as HTMLInputElement).value;
+                      this._createName = (event.target as HTMLInputElement).value ?? "";
                       if (this._createError) this._createError = "";
                     }}
                     @keydown=${(event: KeyboardEvent) => {
@@ -1369,7 +1599,7 @@ class McpGuardPanel extends LitElement {
                         void this._confirmCreate();
                       }
                     }}
-                  />
+                  ></ha-input>
                 </div>
                 <div class="field">
                   <ha-select
@@ -1451,7 +1681,13 @@ class McpGuardPanel extends LitElement {
       ${issues
         ? html`<ha-alert alert-type="warning" class="page-alert">
             ${issues === 1 ? "1 MCP Guard issue needs" : `${issues} MCP Guard issues need`} attention.
-            <a slot="action" class="alert-link" href="/config/repairs">Open Repairs</a>
+            <a
+              slot="action"
+              class="alert-link"
+              href="/config/repairs"
+              @click=${(event: Event) => this._goTo(event, "/config/repairs")}
+              >Open Repairs</a
+            >
           </ha-alert>`
         : nothing}
       ${enabled === true
@@ -1881,6 +2117,51 @@ class McpGuardPanel extends LitElement {
       border-radius: 50%;
       height: 8px;
       width: 8px;
+    }
+    .filters {
+      align-items: center;
+      border-bottom: 1px solid var(--divider-color);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      padding: 12px 20px;
+    }
+    .filters .filter-select {
+      min-width: 150px;
+    }
+    .filter-input {
+      min-width: 180px;
+    }
+    .perm-search {
+      display: block;
+      margin-top: 12px;
+    }
+    .label-links {
+      align-items: center;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 8px;
+      margin-top: 12px;
+    }
+    .hint-inline {
+      color: var(--secondary-text-color);
+      font-size: 13px;
+    }
+    .label-link {
+      border: 1px solid var(--divider-color);
+      border-radius: 999px;
+      color: var(--primary-color);
+      font-size: 12.5px;
+      padding: 2px 10px;
+      text-decoration: none;
+    }
+    .label-link:hover {
+      background: var(--secondary-background-color, rgba(127, 127, 127, 0.08));
+    }
+    .domain-group {
+      display: block;
+      margin-bottom: 8px;
+      --expansion-panel-content-padding: 0 12px 12px;
     }
     .alert-action {
       /* ha-alert's action column is narrow; keep "Turn on" on one line. */

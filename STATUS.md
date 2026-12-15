@@ -81,12 +81,14 @@ Done:
 - `tests/bypass/`: one black-box `test_bNN_*` per case, attacking only through HTTP. `test_every_case_is_tracked` parses §20.3 and fails if a case has neither a test nor an entry in `PENDING` (case → milestone). Dedicated B-case tests moved there from `test_connect_and_read.py`. **It found one gap:** template syntax was accepted in `list_entities`' `query`/`area` (now rejected).
 - Property tests for `resolve.normalise_entity_ids` (§20.1). **They found one gap:** `light.\u212aitchen` (KELVIN SIGN) lower-cased onto `light.kitchen`. Not a policy bypass (policy saw the real ID), but it violated §11.2; non-ASCII input is now rejected before lower-casing.
 - UX U1, U2 and most of U3 (see the table). Verified on a scratch HA 2026.12.2 by screenshots and a click test of the kill-switch controls.
+- L1: presets skip config/diagnostic entities and ask only for `outlet` switches; the preview summarises per role and domain and lists ask/control rows first with friendly names (plan §10.7 updated).
+- L2: the approver step only offers Companion devices with a notify service.
+- U3 (client, tool and entity filters; `audit/query` gained `tool` and returns capped `facets`), U4 for M2 (search, per-domain groups collapsed above 12, "Hidden from this profile" by reason, links to HA's Entities page filtered by label, Control section says no control tools exist yet), U5, U8. Verified on the scratch HA by screenshots.
 
 Remaining:
 
 - `LICENSE` (MIT; confirm the copyright holder) and `SECURITY.md` (needs a contact address).
-- U3 remainder: client, tool and entity filters on Activity.
-- U5 and U8 (small); U4's "what is hidden and why" plus label links.
+- Short live check of L1 on the real instance at the next milestone burst (ask first): re-run the preset preview and confirm the ask count is sensible.
 - Decisions 1–3 below.
 
 ### Later
@@ -102,15 +104,15 @@ Remaining:
 |---|---|---|---|
 | U1 ✅ | The connector URL and the Claude/Claude Code instructions appear only once, on the config flow's final screen. The panel's empty state says "Connect Claude from the setup instructions", which can't be reopened. Add a "Connect a client" card (URL, copy button, both instructions) to Connections. **Done** | High | M2 |
 | U2 ✅ | The panel never shows that the kill switch is off. Add a status banner ("MCP Guard is off: every agent call is denied") with a toggle, and surface active repairs. **Done** (`mcpguard/status`, follows a renamed switch) | High | M2 |
-| U3 🟡 | Activity: Details is a raw JSON dump including nulls. The deny reason (`rule`) isn't put in words. Title and badge duplicate for events ("Connection created / Connection Created"). Only the decision filter exists; §6.3 also wants client, tool and entity filters plus JSON export. **Done:** labelled details, rule text, badges only for decisions, export. **Left:** client, tool and entity filters | Medium | M2 |
-| U4 | Permissions is one flat card grid. It won't scale to hundreds of entities and has no search or grouping by domain/area. It shows "Control access / Needs approval" although no control tool exists until M3. It doesn't say what is hidden and why. §6.3's links to HA's Entities page filtered by label are missing | Medium | M2 (labels/hiding), M3 (control) |
-| U5 | Profile names appear raw (`claude_chat`, `log_agent`); show friendly names | Low | M2 |
+| U3 ✅ | Activity: Details is a raw JSON dump including nulls. The deny reason (`rule`) isn't put in words. Title and badge duplicate for events ("Connection created / Connection Created"). Only the decision filter exists; §6.3 also wants client, tool and entity filters plus JSON export. **Done:** labelled details, rule text, badges only for decisions, export. Client, tool and entity filters also done | Medium | M2 |
+| U4 🟡 | Permissions is one flat card grid. It won't scale to hundreds of entities and has no search or grouping by domain/area. It shows "Control access / Needs approval" although no control tool exists until M3. It doesn't say what is hidden and why. §6.3's links to HA's Entities page filtered by label are missing **Done (M2):** search, domain groups, hidden-by-reason card, label links, control-section caveat. **Left (M3):** real control section | Medium | M2 (labels/hiding), M3 (control) |
+| U5 ✅ | Profile names appear raw (`claude_chat`, `log_agent`); show friendly names | Low | M2 |
 | U6 | The integration page shows "icon not available". Check HA 2026.12's support for brand images in custom integrations, otherwise submit to `home-assistant/brands` at release | Low | M2/M6 |
 | U7 | The server instructions and `TEXT["pending"]` tell agents to call `get_proposal`, which no profile exposes in M1. Generate the instructions from the tools actually available | Low | M3 |
-| U8 | The static-token dialog mixes a hand-styled `<input>` (outlined) with a filled `ha-select`. Use HA's text field for consistency | Low | M2 |
+| U8 ✅ | The static-token dialog mixes a hand-styled `<input>` (outlined) with a filled `ha-select`. Use HA's text field for consistency | Low | M2 |
 | U9 | The Activity list is capped at 100 records with no paging or "load more" | Low | M4 |
-| L1 | Preset labels config/diagnostic switches as `AI ask` (133 on the real instance) and the preview is too long to review (see M1 acceptance) | High | M2 |
-| L2 | Approver step lists watches without a notify service | Low | M2 |
+| L1 ✅ | Preset labels config/diagnostic switches as `AI ask` (133 on the real instance) and the preview is too long to review (see M1 acceptance) | High | M2 |
+| L2 ✅ | Approver step lists watches without a notify service | Low | M2 |
 
 ## Decisions needed
 

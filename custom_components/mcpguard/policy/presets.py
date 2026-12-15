@@ -42,7 +42,9 @@ LOOK_SENSOR_CLASSES = frozenset(
     }
 )
 CONTROL_DOMAINS = frozenset({"light", "fan", "climate"})
-ASK_DOMAINS = frozenset({"switch"})
+# Only smart plugs get the ask tier. Integrations expose dozens of other switches (firewall rules,
+# camera detection, router Wi-Fi, printer settings) that a preset must not hand to agents (STATUS L1).
+ASK_SWITCH_CLASSES = frozenset({"outlet"})
 
 
 async def ensure_labels(hass: HomeAssistant) -> dict[str, str]:
@@ -58,8 +60,13 @@ async def ensure_labels(hass: HomeAssistant) -> dict[str, str]:
 
 
 def _assignable(entry: er.RegistryEntry) -> bool:
-    """Whether a preset may label this registry entity."""
+    """Whether a preset may label this registry entity.
+
+    Config and diagnostic entities are device settings, not appliances: presets never touch them.
+    """
     if entry.disabled_by is not None or entry.hidden_by is not None or entry.platform == DOMAIN:
+        return False
+    if entry.entity_category is not None:
         return False
     if entry.domain in ALWAYS_DENIED_DOMAINS:
         return False
@@ -84,7 +91,7 @@ def preset_assignments(hass: HomeAssistant, preset: str) -> dict[str, str]:
         if preset == PRESET_LIGHTS_CLIMATE:
             if domain in CONTROL_DOMAINS:
                 role = LABEL_CONTROL
-            elif domain in ASK_DOMAINS:
+            elif domain == "switch" and dc in ASK_SWITCH_CLASSES:
                 role = LABEL_ASK
         out[entry.entity_id] = role
     return out

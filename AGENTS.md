@@ -96,6 +96,9 @@ before running a real-instance test of `mcpguard`.
   commands.
 - `websocket.py` `mcpguard/status` feeds the panel's status strip (connector URL,
   kill switch looked up by unique ID, open repairs).
+  `mcpguard/audit/query` also returns `facets` (distinct clients/tools, capped) for the
+  Activity filters; `mcpguard/policy/preview` returns `hidden` counts by reason and the
+  role→label-ID map. Those are admin-only; never surface hidden counts to agents (P5).
 
 ## Conventions
 

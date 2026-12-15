@@ -22,6 +22,7 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.util import slugify
 
 from .approvals.broker import APPROVED, Broker, list_approvers
 from .const import (
@@ -36,6 +37,7 @@ from .const import (
 )
 from .policy.presets import PRESET_LOOK, PRESETS, apply_assignments, ensure_labels, preset_assignments
 from .policy.schema import default_policy_options, valid_hhmm
+from .readfilter import sanitize_text
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -82,6 +84,9 @@ def _device_options(hass: HomeAssistant) -> list[SelectOptionDict]:
         if entry.disabled_by is not None or not entry.data.get("user_id"):
             continue
         name = str(entry.data.get("device_name", entry.title))
+        # Same lookup as the broker: a device that cannot receive notifications (e.g. a watch) cannot approve.
+        if not hass.services.has_service("notify", f"mobile_app_{slugify(name)}"):
+            continue
         os_name = entry.data.get("os_name") or "?"
         out.append(SelectOptionDict(value=entry.entry_id, label=f"{name} ({os_name})"))
     return out
@@ -248,14 +253,20 @@ class McpGuardConfigFlow(ConfigFlow, domain=DOMAIN):
         reads = sum(1 for r in self._assignments.values() if r == "ai_read")
         controls = sum(1 for r in self._assignments.values() if r == "ai_control")
         asks = sum(1 for r in self._assignments.values() if r == "ai_ask")
-        choices = {eid: f"{eid} ({role.removeprefix('ai_')})" for eid, role in sorted(self._assignments.items())}
         return self.async_show_form(
             step_id="preview",
-            data_schema=vol.Schema({vol.Optional("entities", default=list(choices)): cv.multi_select(choices)}),
+            data_schema=vol.Schema(
+                {
+                    vol.Optional("entities", default=list(self._assignments)): cv.multi_select(
+                        _preview_choices(self.hass, self._assignments)
+                    )
+                }
+            ),
             description_placeholders={
                 "read": str(reads + controls + asks),
                 "control": str(controls),
                 "ask": str(asks),
+                "summary": _preview_summary(self._assignments),
             },
         )
 
@@ -340,6 +351,36 @@ class McpGuardOptionsFlow(OptionsFlow):
             ),
             errors=errors,
         )
+
+
+_ROLE_ORDER = {"ai_ask": 0, "ai_control": 1, "ai_read": 2}
+_ROLE_TEXT = {"ai_ask": "ask first", "ai_control": "control", "ai_read": "read"}
+
+
+def _preview_choices(hass: HomeAssistant, assignments: dict[str, str]) -> dict[str, str]:
+    """Rows for the preview, ask and control first so the risky ones are not buried under reads."""
+
+    def name(entity_id: str) -> str:
+        state = hass.states.get(entity_id)
+        friendly = state.attributes.get("friendly_name") if state else None
+        return sanitize_text(friendly) if isinstance(friendly, str) and friendly else entity_id
+
+    ordered = sorted(assignments.items(), key=lambda item: (_ROLE_ORDER.get(item[1], 9), item[0]))
+    return {eid: f"{_ROLE_TEXT.get(role, role)}: {name(eid)} ({eid})" for eid, role in ordered}
+
+
+def _preview_summary(assignments: dict[str, str]) -> str:
+    """Per role, how many entities of each domain: "ask first: 3 switch · control: 27 light, 6 fan"."""
+    by_role: dict[str, dict[str, int]] = {}
+    for eid, role in assignments.items():
+        domains = by_role.setdefault(role, {})
+        domain = eid.split(".", 1)[0]
+        domains[domain] = domains.get(domain, 0) + 1
+    parts = []
+    for role in sorted(by_role, key=lambda r: _ROLE_ORDER.get(r, 9)):
+        counts = ", ".join(f"{n} {d}" for d, n in sorted(by_role[role].items(), key=lambda x: (-x[1], x[0])))
+        parts.append(f"{_ROLE_TEXT.get(role, role)}: {counts}")
+    return " · ".join(parts) or "nothing"
 
 
 def _hhmm_ok(value: str) -> bool:

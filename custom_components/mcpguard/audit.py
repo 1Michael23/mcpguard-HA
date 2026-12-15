@@ -52,6 +52,10 @@ def redact_args(value: Any) -> Any:
     return _redact_args(value, 0)
 
 
+# Most distinct values per filter menu (audit facets).
+FACET_LIMIT = 50
+
+
 @dataclass
 class AuditRecord:
     id: str = field(default_factory=lambda: "a_" + secrets.token_urlsafe(9))
@@ -182,6 +186,16 @@ class AuditLog:
         self._emit(rec)
         return rec
 
+    def facets(self) -> dict[str, list[str]]:
+        """Distinct clients and tools in the buffer, for filter menus.
+
+        Unknown-tool calls record the name the agent sent, so cap each list: junk names must not
+        flood the panel.
+        """
+        clients = {rec.client for rec in self.records if rec.client}
+        tools = {rec.tool for rec in self.records if rec.tool}
+        return {"clients": sorted(clients)[:FACET_LIMIT], "tools": sorted(tools)[:FACET_LIMIT]}
+
     def query(
         self,
         *,
@@ -189,6 +203,7 @@ class AuditLog:
         until: str | None = None,
         client: str | None = None,
         decision: str | None = None,
+        tool: str | None = None,
         entity_id: str | None = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
@@ -203,6 +218,8 @@ class AuditLog:
             if client and rec.client != client:
                 continue
             if decision and rec.decision != decision:
+                continue
+            if tool and rec.tool != tool:
                 continue
             if entity_id and entity_id not in rec.resolved_entities:
                 continue
