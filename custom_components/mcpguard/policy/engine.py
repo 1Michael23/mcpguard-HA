@@ -41,6 +41,7 @@ class EntityFacts:
     floor_id: str | None = None
     device_class: str | None = None
     own: bool = False  # one of MCP Guard's own entities
+    platform: str | None = None  # the integration that provides the entity (registry platform)
 
     @property
     def domain(self) -> str:
@@ -49,11 +50,12 @@ class EntityFacts:
 
 @dataclass(frozen=True, slots=True)
 class Selector:
-    """Matches entities by label (preferred), area, floor, domain or entity ID."""
+    """Matches entities by label (preferred), area, floor, integration, domain or entity ID."""
 
     labels: frozenset[str] = frozenset()
     areas: frozenset[str] = frozenset()
     floors: frozenset[str] = frozenset()
+    integrations: frozenset[str] = frozenset()
     domains: frozenset[str] = frozenset()
     entity_ids: frozenset[str] = frozenset()
 
@@ -62,6 +64,7 @@ class Selector:
             (self.labels & e.labels)
             or (e.area_id is not None and e.area_id in self.areas)
             or (e.floor_id is not None and e.floor_id in self.floors)
+            or (e.platform is not None and e.platform in self.integrations)
             or e.domain in self.domains
             or e.entity_id in self.entity_ids
         )
@@ -74,6 +77,8 @@ class Selector:
             return f"area:{e.area_id}"
         if e.floor_id in self.floors:
             return f"floor:{e.floor_id}"
+        if e.platform in self.integrations:
+            return f"integration:{e.platform}"
         if e.domain in self.domains:
             return f"domain:{e.domain}"
         return f"entity:{e.entity_id}"
@@ -164,9 +169,15 @@ def deny_reason(policy: Policy, rule: str, e: EntityFacts) -> str:
 
 
 def entity_tier(policy: Policy, profile: Profile, verb: str, e: EntityFacts) -> tuple[Tier, str]:
-    """Tier for one entity: default deny; last matching rule in allow, ask, deny order wins."""
+    """Tier for one entity: default deny; last matching rule in allow, ask, deny order wins.
+
+    Control applies only to visible entities: a denied read also denies control,
+    with rule `read_denied` (§12.1). Agents can never act on what they cannot see.
+    """
     if is_invariant_denied(e, policy.never_labels):
         return Tier.DENY, "invariant"
+    if verb == CONTROL and entity_tier(policy, profile, READ, e)[0] is Tier.DENY:
+        return Tier.DENY, "read_denied"
     tier, rule = Tier.DENY, "default"
     for t in (Tier.ALLOW, Tier.ASK, Tier.DENY):
         sel = profile.rules(verb).get(t)

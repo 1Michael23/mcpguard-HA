@@ -42,8 +42,9 @@ Assistant, so its MCP endpoint is reachable at your Nabu Casa remote URL with no
 - **Unattended agents:** create a static token in the **MCP Guard** sidebar panel →
   Connections. Static tokens never get approval prompts.
 
-The **MCP Guard** sidebar panel (admins only) shows connections, activity, and what each profile
-can read and control.
+The **MCP Guard** sidebar panel (admins only) shows connections and activity, and is where you
+shape access: a graphical profile builder, an entity table that explains what each profile can
+see and switch (with bulk AI labelling), and the whole policy as editable YAML.
 
 ## Documentation
 

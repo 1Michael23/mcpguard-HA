@@ -115,14 +115,18 @@ async def test_policy_preview_hides_ask_without_ask_tier(
     await hass.async_block_till_done()
 
     ws = await hass_ws_client(hass)
-    no_ask = await _ws_command(ws, {"type": f"{DOMAIN}/policy/preview", "profile": "no_ask"})
-    assert no_ask["success"] is True
-    control_entities = {eid for ids in no_ask["result"]["control"].values() for eid in ids}
-    assert "switch.preview_switch" not in control_entities
 
-    normal = await _ws_command(ws, {"type": f"{DOMAIN}/policy/preview", "profile": "claude_chat"})
+    def control_of(result: dict[str, Any]) -> str:
+        row = next(r for r in result["rows"] if r[0] == "switch.preview_switch")
+        return str(row[result["columns"].index("control")])
+
+    no_ask = await _ws_command(ws, {"type": f"{DOMAIN}/policy/entities", "profile": "no_ask"})
+    assert no_ask["success"] is True
+    assert control_of(no_ask["result"]) == "deny"
+
+    normal = await _ws_command(ws, {"type": f"{DOMAIN}/policy/entities", "profile": "claude_chat"})
     assert normal["success"] is True
-    assert "switch.preview_switch" in normal["result"]["control"]["ask"]
+    assert control_of(normal["result"]) == "ask"
 
 
 def _replaced(phone: Phone, prompt: Any, text: str) -> bool:

@@ -120,7 +120,10 @@ async def test_panel_commands_require_admin(
         {"type": f"{DOMAIN}/connections/requests/decide", "request_id": "r_missing", "decision": "approve"},
         {"type": f"{DOMAIN}/tokens/create_static", "name": "Bot", "profile": "log_agent"},
         {"type": f"{DOMAIN}/audit/query"},
-        {"type": f"{DOMAIN}/policy/preview", "profile": "claude_chat"},
+        {"type": f"{DOMAIN}/policy/get"},
+        {"type": f"{DOMAIN}/policy/save", "yaml": "profiles: {}", "validate_only": True},
+        {"type": f"{DOMAIN}/policy/entities", "profile": "claude_chat"},
+        {"type": f"{DOMAIN}/labels/apply", "entity_ids": ["light.a"], "role": None},
         {"type": f"{DOMAIN}/subscribe"},
     ]
     for payload in commands:
@@ -180,7 +183,7 @@ async def test_profiles_list_and_invalid_policy(
     }
     assert clients[CLAUDE_CODE_CIMD]["profile"] == "claude_code"
 
-    unknown = await _ws_command(ws, {"type": f"{DOMAIN}/policy/preview", "profile": "missing"})
+    unknown = await _ws_command(ws, {"type": f"{DOMAIN}/policy/entities", "profile": "missing"})
     assert unknown["success"] is False
     assert unknown["error"]["code"] == "invalid_profile"
 
@@ -190,7 +193,7 @@ async def test_profiles_list_and_invalid_policy(
     assert rejected["success"] is False
     assert rejected["error"]["code"] == "invalid_policy"
     assert "broken options" in rejected["error"]["message"]
-    preview = await _ws_command(ws, {"type": f"{DOMAIN}/policy/preview", "profile": "claude_chat"})
+    preview = await _ws_command(ws, {"type": f"{DOMAIN}/policy/entities", "profile": "claude_chat"})
     assert preview["success"] is False
     assert preview["error"]["code"] == "invalid_policy"
     assert "broken options" in preview["error"]["message"]
@@ -371,7 +374,11 @@ async def test_audit_query_tool_filter_and_facets(
     assert "get_state" in facets["tools"]
 
 
-async def test_policy_preview_explains_hidden_entities(
+def _rows(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {row[0]: dict(zip(result["columns"], row, strict=True)) for row in result["rows"]}
+
+
+async def test_policy_entities_explain_every_entity(
     hass: HomeAssistant, guard: MockConfigEntry, hass_ws_client: Any
 ) -> None:
     reg = er.async_get(hass)
@@ -384,7 +391,7 @@ async def test_policy_preview_explains_hidden_entities(
         hass.states.async_set(entity_id, "on")
 
     ws = await hass_ws_client(hass)
-    request = {"type": f"{DOMAIN}/policy/preview", "profile": "claude_chat"}
+    request = {"type": f"{DOMAIN}/policy/entities", "profile": "claude_chat"}
     before = (await _ws_command(ws, request))["result"]["hidden"]  # the test HA's own entities (zone.home, ...)
     add("light.desk", {"ai_control"})
     add("lock.front", {"ai_read"})  # always-denied domain
@@ -392,8 +399,14 @@ async def test_policy_preview_explains_hidden_entities(
     add("light.unlabelled")
     add("light.hidden", {"ai_read"}, hidden_by=er.RegistryEntryHider.USER)
     preview = (await _ws_command(ws, request))["result"]
-    assert preview["read"] == {"allow": ["light.desk"]}
-    assert preview["control"] == {"allow": ["light.desk"]}
+    rows = _rows(preview)
+    assert [e for e, r in rows.items() if r["read"] != "deny"] == ["light.desk"]
+    assert rows["light.desk"]["control"] == "allow" and rows["light.desk"]["control_rule"] == "label:ai_control"
+    assert rows["light.desk"]["ai"] == ["ai_control"]
+    assert rows["lock.front"]["read_rule"] == "denied_domain"
+    assert rows["switch.rack"]["read_rule"] == "never_label"
+    assert rows["light.unlabelled"]["read_rule"] == "unlabelled"
+    assert "light.hidden" not in rows
     added = {k: v - before.get(k, 0) for k, v in preview["hidden"].items()}
     assert {k: v for k, v in added.items() if v} == {
         "denied_domain": 1,
@@ -402,4 +415,3 @@ async def test_policy_preview_explains_hidden_entities(
         "ha_hidden": 1,
     }
     assert before["mcpguard"] == 4  # the kill switch and three sensors
-    assert preview["labels"]["ai_read"] == "ai_read"

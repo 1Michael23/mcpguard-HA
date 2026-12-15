@@ -99,4 +99,5 @@ class FactsBuilder:
             floor_id=floor_id,
             device_class=device_class,
             own=own,
+            platform=entry.platform if entry is not None else None,
         )

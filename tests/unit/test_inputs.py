@@ -8,7 +8,8 @@ import pytest
 
 from custom_components.mcpguard import _valid_external_url
 from custom_components.mcpguard.http.oauth import _valid_cimd_url, pkce_ok, redirect_allowed
-from custom_components.mcpguard.mcp.tools import TOOLS, ToolError, _downsample, _num
+from custom_components.mcpguard.mcp import history
+from custom_components.mcpguard.mcp.tools import TOOLS, ToolError
 from custom_components.mcpguard.readfilter import filter_attributes, sanitize_text
 from custom_components.mcpguard.resolve import TargetError, normalise_entity_ids
 
@@ -73,24 +74,51 @@ def test_integer_tool_inputs_reject_booleans(tool: str, args: dict[str, object])
         assert TOOLS[tool].validate({"limit": 200})["limit"] == 200
 
 
-def test_history_downsample_keeps_bucket_semantics() -> None:
-    """§9.4: mean for numeric buckets, last value for categorical, at most 200 points."""
+def test_history_resolution_and_buckets() -> None:
+    """§9.4: auto picks raw for a day, then the finest period within the point budget."""
+    assert history.pick_resolution("auto", timedelta(hours=6), 1000) == "raw"
+    assert history.pick_resolution("auto", timedelta(days=3), 1000) == "5minute"
+    assert history.pick_resolution("auto", timedelta(days=30), 1000) == "hour"
+    assert history.pick_resolution("auto", timedelta(days=365), 1000) == "day"
+    assert history.pick_resolution("auto", timedelta(days=3650), 100) == "month"
+    assert history.pick_resolution("week", timedelta(hours=1), 10) == "week"
     start = datetime(2026, 1, 1, tzinfo=UTC)
-    end = start + timedelta(hours=1)
-    numeric = [(start + timedelta(seconds=i * 9), str(float(i))) for i in range(400)]
-    points = _downsample(numeric, start, end)
-    assert len(points) == 200
-    assert points[0]["state"] == 0.5  # mean of 0 and 1 in the first 18-second bucket
-    categorical = [(start + timedelta(seconds=i * 9), "on" if i % 2 else "off") for i in range(400)]
-    cat_points = _downsample(categorical, start, end)
-    assert len(cat_points) == 200
-    assert cat_points[0]["state"] == "on"
-    assert _num("not-a-number") == "not-a-number"
-    assert _num("nan") == "nan"
-    assert _num("1.5") == 1.5
+    numeric = [(start + timedelta(minutes=i * 10), str(float(i))) for i in range(12)]
+    rows, is_numeric = history._bucket(numeric, start, timedelta(hours=1))
+    assert is_numeric and rows[0] == ["2026-01-01T00:00:00Z", 2.5, 0.0, 5.0, None]
+    categorical = [(start, "on"), (start + timedelta(minutes=5), "off")]
+    rows, is_numeric = history._bucket(categorical, start, timedelta(hours=1))
+    assert not is_numeric and rows[0][-1] == "off"
+    # Mixed numeric/string series degrade to states, so a mean is never presented as a state.
+    mixed = [(start, "1.0"), (start + timedelta(minutes=5), "on"), (start + timedelta(minutes=30), "2.0")]
+    rows, is_numeric = history._bucket(mixed, start, timedelta(hours=1))
+    assert not is_numeric and rows[0][-1] == "2.0" and rows[0][1] is None
+    assert history.number("nan") is None and history.number(True) is None and history.number("1.5") == 1.5
 
 
-# ---- §12 ---------------------------------------------------------------------------------
+def test_history_timestamps_and_coverage_warnings() -> None:
+    """§9.4: raw paging keeps sub-second order; missing coverage is called out."""
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    assert history.iso(start + timedelta(microseconds=123456)) == "2026-01-01T00:00:00.123456Z"
+    assert history.iso(start) == "2026-01-01T00:00:00Z"
+    assert history.coverage_warning("statistics", "hour", start, []) is not None
+    assert history.coverage_warning("history", "raw", start, []) is not None
+    late = [[history.iso(start + timedelta(hours=5)), 1.0, 1.0, 1.0]]
+    assert "later than the requested start" in (history.coverage_warning("statistics", "hour", start, late) or "")
+    assert history.coverage_warning("statistics", "hour", start, [[history.iso(start), 1.0, 1.0, 1.0]]) is None
+    assert history.coverage_warning("history", "raw", start, [[history.iso(start + timedelta(hours=5)), "on"]]) is None
+
+
+def test_history_csv_long_format() -> None:
+    series = [
+        {"entity_id": "sensor.a", "columns": ["t", "mean", "max"], "rows": [["2026-01-01T00:00:00Z", 1.5, 2]]},
+        {"entity_id": "light.b", "columns": ["t", "state"], "rows": [["2026-01-01T00:00:00Z", "on"]]},
+    ]
+    assert history.to_csv(series).splitlines() == [
+        "entity_id,t,state,mean,min,max,change",
+        "sensor.a,2026-01-01T00:00:00Z,,1.5,,2,",
+        "light.b,2026-01-01T00:00:00Z,on,,,,",
+    ]
 
 
 def test_sanitize_text() -> None:

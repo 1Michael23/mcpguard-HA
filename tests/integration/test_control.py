@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
-from custom_components.mcpguard.const import CONF_SYSTEM_USER, DOMAIN
+from custom_components.mcpguard.const import CONF_PROFILES, CONF_SYSTEM_USER, DOMAIN
 from custom_components.mcpguard.policy.engine import Limits
 
 from ..conftest import Phone, call, connect, control
@@ -94,6 +94,31 @@ async def test_denials(hass: HomeAssistant, client: Any, token: str, services: l
     assert _last(hass).rule == "empty"
     malformed = await control(client, token, "turn_on", {"area_id": ["all"]}, key="malformed")
     assert malformed["isError"] is True
+    assert services == []
+
+
+async def test_control_denied_when_read_denied(
+    hass: HomeAssistant,
+    guard: MockConfigEntry,
+    client: Any,
+    token: str,
+    services: list[ServiceCall],
+    hass_ws_client: Any,
+) -> None:
+    """§12.1: control only applies to visible entities; a denied read denies control."""
+    _entity(hass, "light.closet", "off", {"ai_control"})
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id({"type": f"{DOMAIN}/policy/get"})
+    policy = (await ws.receive_json())["result"]["policy"]
+    policy[CONF_PROFILES]["claude_chat"]["read"] = {"allow": {"labels": ["ai_read"]}}
+    await ws.send_json_auto_id({"type": f"{DOMAIN}/policy/save", "policy": policy})
+    saved = await ws.receive_json()
+    assert saved["success"] is True and saved["result"]["saved"] is True
+    await hass.async_block_till_done()  # the options update reloads the entry
+
+    got = await control(client, token, "turn_on", {"entity_id": ["light.closet"]})
+    assert got["structuredContent"]["status"] == "denied"
+    assert _last(hass).rule == "read_denied"
     assert services == []
 
 

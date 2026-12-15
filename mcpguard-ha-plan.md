@@ -239,7 +239,7 @@ Every `tools/call` passes the same pipeline:
 
 ### 6.2 Day-to-day
 
-- **Changing permissions**: add or remove the `AI read`, `AI control`, `AI ask`, `AI never` labels on entities with HA's own Entities page (multi-select → Add label). The panel's *Effective permissions* view previews the result.
+- **Changing permissions**: add or remove the `AI read`, `AI control`, `AI ask`, `AI never` labels, either on HA's own Entities page (multi-select → Add label) or in bulk from the panel's Entities tab. The Entities tab shows, per profile, what each entity allows and which rule decided it; the Profiles tab edits rules.
 - **Approving**: a notification arrives; Approve needs the phone unlocked. Details opens the panel.
 - **Stopping everything**: toggle *MCP Guard enabled* off from any dashboard.
 - **Revoking a client**: panel → Connections → Revoke.
@@ -250,7 +250,9 @@ Every `tools/call` passes the same pipeline:
 |---|---|---|
 | Pending | Open proposals with the exact resolved call, requesting client, model's stated reason (labelled unverified), time left | Approve, Reject |
 | Activity | Audit records, filterable by client, tool, decision, entity | Export JSON |
-| Permissions | Per profile: entities by tier, with counts; scripts allowlist; invariants | Links to HA's Entities page filtered by label |
+| Profiles | Profile list with reach counts; per profile: parent, approval prompts, tools, and read/control allow/ask/deny rules by label, area, floor, integration, domain or entity; global limits and quiet hours. Edits are a draft with live impact (counts and change against the saved policy) | New (empty, inherit or copy), delete when unused, add/remove rule items with a searchable multi-select picker, Save/Discard |
+| Entities | Every entity for one profile (draft or saved) in a virtualised, sortable table: can see, can switch, why, AI labels; filters by search, access, area, floor, integration, domain and AI label | Bulk set or clear the AI role label, open more-info |
+| Config | The whole policy as YAML in HA's code editor | Check (errors with line and column, impact table), Save, Copy, Download |
 | Connections | Client, profile, created, last used, last IP (for hosted Claude clients this is Anthropic's egress, not the user) | Change profile, Revoke, Create static token |
 | Settings | Approvers, quiet hours, expiry, caps, rate limits | Opens options flow |
 
@@ -525,6 +527,8 @@ Returns the connection's profile and capabilities, so the agent does not probe.
   "properties": {
     "domain": {"type": "string"},
     "area": {"type": "string", "description": "Area name or ID"},
+    "floor": {"type": "string", "description": "Floor name or ID"},
+    "integration": {"type": "string", "description": "Integration domain, e.g. hue"},
     "query": {"type": "string", "maxLength": 64},
     "verb": {"enum": ["read", "control"], "default": "read"},
     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 100}
@@ -543,9 +547,13 @@ Returns the connection's profile and capabilities, so the agent does not probe.
 
 ### 9.4 `get_history`
 
-**Input**: `{"entity_id": string, "hours": integer 1–24 (default 6)}`
+Built for analysis: several entities, long spans, compact output.
 
-**Output**: up to 200 points `[{"t": ISO8601, "state": string|number}]`, downsampled by time bucket (last value per bucket for categorical, mean for numeric).
+**Input**: `{"entity_ids": [string] (1–10), "entity_id": string (shorthand), "hours": 1–8784 (default 24), "start"/"end": ISO 8601 (start overrides hours; the home's time zone if none given), "resolution": auto|raw|5minute|hour|day|week|month, "format": rows|csv, "max_points": 10–2000 (default 1000, shared across entities)}`. The span may be up to 3,660 days.
+
+**Resolution**: `raw` is state changes. Periods give per-bucket `mean`, `min`, `max` (and `change` for meters) from the recorder's long-term statistics when the entity has them (sensors with a `state_class`; kept indefinitely; `5minute` only for the short-term window), otherwise by bucketing recorded states (numbers: mean/min/max; other states: the last state per bucket), which only reach back as far as the recorder keeps states (10 days by default). `auto` is `raw` for spans up to a day (falling back to the finest period that fits if there are too many changes), else the finest period that fits `max_points`.
+
+**Output**: `{"start", "end", "not_visible": n, "truncated": bool, "hint"?, "series": [{"entity_id", "source": statistics|history, "resolution", "unit", "columns": ["t", …], "rows": [[t, …], …], "next_start"?, "warning"?}]}`. Timestamps are UTC ISO 8601 (sub-second precision kept where the recorder has it). A series cut at its share of `max_points` carries `next_start`: call again with `start` set to it, and the top level gets a `hint` saying so. A series whose data does not cover the requested range (empty, or starting later because statistics/retention do not reach back) carries a `warning` saying so, so absent data is not read as no change. With `format: csv` the text content is one long-format table (`entity_id,t,state,mean,min,max,change`) and `structuredContent` keeps the metadata with `row_count` instead of rows, so the data is not sent twice. Columnar rows are the default because they stay structured at nearly CSV's size.
 
 ### 9.5 `list_areas`
 
@@ -693,6 +701,8 @@ Created by the config flow (names are user-visible; IDs are what HA generates fr
 
 Labels on a device or area apply to their entities, matching HA's own label targeting.
 
+Labels are the preferred grant, but a selector can also name areas, floors, **integrations** (the entity registry's platform, such as `hue` or `zha`), domains or entity IDs. The panel's Profiles tab and its YAML Config tab edit these (`mcpguard/policy/save`); invariant denials (§10.4, §10.5) apply regardless.
+
 ### 10.3 Profile configuration (stored in integration options)
 
 ```yaml
@@ -701,8 +711,9 @@ profiles:
     read:
       allow: {labels: [ai_read, ai_control, ai_ask]}
     control:
-      allow: {labels: [ai_control]}
+      allow: {labels: [ai_control]}       # also: areas, floors, integrations, domains, entity_ids
       ask:   {labels: [ai_ask]}
+      deny:  {floors: [upstairs]}
     scripts:
       - {entity_id: script.cool_billy_room, tier: ask}
   claude_code:
@@ -761,8 +772,11 @@ evaluate(profile, verb, resolved_set, call):
             return DENY("policy")                                       # I2
         if has_label(e, "ai_never"):  return DENY("policy")
         t = DENY
-        for rule in profile[verb] ordered allow, ask, deny:
-            if rule.matches(e): t = rule.tier                           # last match is strictest
+        if verb == control and read_tier(e) == DENY:
+            t = DENY; rule = "read_denied"                              # §12.1: control needs read
+        else:
+            for rule in profile[verb] ordered allow, ask, deny:
+                if rule.matches(e): t = rule.tier                       # last match is strictest
         tiers.append(t)
     decision = max_strictness(tiers)
     if verb == control and len(resolved_set) > limits.entities_per_call:
@@ -834,6 +848,8 @@ Before executing an approved proposal, resolve the original target again. If the
 ### 12.1 Visibility
 
 An entity is visible if its `read` tier is `allow` (or `ask`, treated as visible for reads). Invisible entities never appear in lists, history, counts or area summaries.
+
+Control applies only to visible entities: a denied read also denies control (tier `deny`, rule `read_denied`), so agents can never act on what they cannot see. A `control` rule is evaluated only for entities whose read tier is `allow` or `ask`.
 
 ### 12.2 Attribute allowlists
 
@@ -1066,8 +1082,11 @@ All are labelled `AI never` automatically. They belong to one "MCP Guard" servic
 | `mcpguard/connections/requests/list` | `{}` | pending connection requests |
 | `mcpguard/connections/requests/decide` | `{request_id, decision: approve\|reject}` | request |
 | `mcpguard/tokens/create_static` | `{name, profile}` | `{connection_id, token}` shown once |
-| `mcpguard/audit/query` | `{since?, until?, client?, decision?, entity_id?, limit≤500}` | records newest first |
-| `mcpguard/policy/preview` | `{profile}` | entities by tier |
+| `mcpguard/audit/query` | `{since?, until?, client?, decision?, tool?, entity_id?, area_id?, floor_id?, integration?, limit≤500}` | records newest first, plus `facets` (clients, tools, and the areas, floors and integrations of logged entities) for filter menus. Place filters use where entities are now, not where they were |
+| `mcpguard/policy/get` | `{}` | the stored policy (`profiles`, `limits`, `approvals`) as data and YAML, whether it is valid, label role → ID map, tools (with availability), profile `usage` (`[{kind: static\|connection\|client, name}]`), per-profile `impact` (read/allow/ask counts) and rule `choices` (labels, areas, floors, integrations, domains, with entity counts) |
+| `mcpguard/policy/save` | `{policy \| yaml, validate_only?}` | `{valid: false, errors}` or `{valid, policy, yaml, impact, saved?}`. YAML is safe-loaded (no tags, 256 KB cap, ≤32 aliases, errors with line/column); unknown top-level keys are refused; a profile still used by a connection cannot be removed, and a profile used by a static token cannot gain an ask tier. Saving audits `policy_changed` and reloads the entry, which clears in-memory connection requests and the CIMD cache (§16); the panel warns before saving |
+| `mcpguard/policy/entities` | `{profile, policy?}` | columnar rows `[entity_id, name, area, integration, read, read_rule, control, control_rule, ai]` for every usable entity, evaluated against the given draft or the stored policy, plus `hidden` counts, area/floor/integration names |
+| `mcpguard/labels/apply` | `{entity_ids ≤ 2000, role \| null}` | sets exactly one AI role label (`ai_read`, `ai_control`, `ai_ask`, `ai_never`) or clears them, keeping other labels; skips MCP Guard's own entities and entities without a registry entry; audited as `labels_changed` |
 | `mcpguard/subscribe` | `{}` | live change events for the panel (audit, prompt, connection, decision) and `reload` on integration unload/reload |
 | `mcpguard/proposals/list` | `{state?}` | proposals (M4) |
 | `mcpguard/proposals/decide` | `{id, decision: approve\|reject}` | proposal (M4) |
@@ -1075,8 +1094,8 @@ All are labelled `AI never` automatically. They belong to one "MCP Guard" servic
 ### 14.5 Panel
 
 - Registered with `panel_custom`, `require_admin: true`, sidebar title "MCP Guard", icon `mdi:shield-key`; the static bundle is served at `/api/mcpguard/panel/mcpguard-panel.js`.
-- Built as a single Lit/TypeScript web component bundled to `custom_components/mcpguard/panel/mcpguard-panel.js`; no external network requests. Uses native Home Assistant components (`ha-card`, `ha-button`, `ha-alert`, `ha-dialog`, `ha-select`, `ha-spinner`, `ha-icon`) and theme CSS variables so it matches the active HA theme.
-- Routes: `/mcpguard`, `/mcpguard/proposal/<id>`, `/mcpguard/connections`, `/mcpguard/activity`, `/mcpguard/permissions`. Every view shows a status strip: agent access on with a one-tap **Turn off**, or a warning with **Turn on** when the kill switch is off, plus invalid-policy and open-repairs alerts. Panel v1 covers Connections (a "Connect a client" card with the connector URL and Claude Code command, pending connection requests, active connections, profile changes, revoke, static tokens), Activity (audit log with decision filter, labelled record details and JSON export) and Permissions (profile read/control preview); proposal views arrive with M4.
+- Built from Lit/TypeScript sources (the panel element plus an access-editor element shared by Profiles, Entities and Config so a draft survives tab changes) bundled to `custom_components/mcpguard/panel/mcpguard-panel.js`; no external network requests. Uses native Home Assistant components (`ha-card`, `ha-button`, `ha-alert`, `ha-dialog`, `ha-select`, `ha-input`, `ha-switch`, `ha-checkbox`, `ha-filter-chip`, `ha-settings-row`, `ha-data-table`, `ha-code-editor`, `ha-spinner`, `ha-icon`) and theme CSS variables so it matches the active HA theme. Built for large homes: the entity table is virtualised, pickers search and cap their lists, and counts come from the server.
+- Routes: `/mcpguard`, `/mcpguard/proposal/<id>`, `/mcpguard/connections`, `/mcpguard/activity`, `/mcpguard/profiles`, `/mcpguard/entities`, `/mcpguard/config` (the old `/mcpguard/permissions` opens Profiles). Every view shows a status strip: agent access on with a one-tap **Turn off**, or a warning with **Turn on** when the kill switch is off, plus invalid-policy and open-repairs alerts. Panel v1 covers Connections (a "Connect a client" card with the connector URL and Claude Code command, pending connection requests, active connections, profile changes, revoke, static tokens), Activity (audit log with decision filter, labelled record details and JSON export) and the access editor (Profiles, Entities, Config); proposal views arrive with M4.
 
 ### 14.6 Events fired
 
@@ -1156,11 +1175,11 @@ All persistence uses HA's `Store` helper (JSON under `.storage/`), versioned wit
 | Store key | Contents | Notes |
 |---|---|---|
 | `mcpguard.connections` | Connections, access- and refresh-token hashes, refresh families, static tokens | No plaintext tokens; survive restart (§7.7) |
-| `mcpguard.requests` | Open connection requests | Pruned on expiry; current M1 keeps these in memory (open decision) |
+| `mcpguard.requests` | Open connection requests | Pruned on expiry; kept in memory only, so cleared on restart or policy save |
 | `mcpguard.proposals` | Proposals, last 1,000 terminal ones | Survive restart |
 | `mcpguard.idempotency` | Keys → results, 10-minute TTL | Pruned every minute |
 | `mcpguard.audit` | Ring buffer, 10,000 records | Written with debounce ≤ 2 s; pre-action records flushed immediately |
-| `mcpguard.cimd_cache` | Fetched client metadata, 24 h TTL | Current M1 keeps this in memory (open decision) |
+| `mcpguard.cimd_cache` | Fetched client metadata, 24 h TTL | Kept in memory only, so cleared on restart or policy save |
 
 Policy and settings live in the config entry's options.
 

@@ -1,27 +1,18 @@
 import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 
-type TabId = "connections" | "activity" | "permissions";
+import "./access";
+import type { AccessView, McpGuardAccess } from "./access";
+import { errorMessage, humanize, profileName, type HomeAssistant } from "./shared";
 
-interface HassEntity {
-  state: string;
-  attributes: Record<string, unknown>;
-}
-
-interface HassConnection {
-  subscribeMessage<T>(
-    callback: (message: T) => void,
-    message: Record<string, unknown>,
-  ): Promise<() => void | Promise<void>>;
-}
-
-interface HomeAssistant {
-  callWS<T>(message: Record<string, unknown>): Promise<T>;
-  callService(domain: string, service: string, data?: Record<string, unknown>): Promise<unknown>;
-  connection: HassConnection;
-  states?: Record<string, HassEntity>;
-  language?: string;
-  locale?: { language?: string };
-}
+type TabId = "connections" | "activity" | AccessView;
+const TABS: { id: TabId; label: string }[] = [
+  { id: "connections", label: "Connections" },
+  { id: "activity", label: "Activity" },
+  { id: "profiles", label: "Profiles" },
+  { id: "entities", label: "Entities" },
+  { id: "config", label: "Config" },
+];
+const ACCESS_VIEWS: readonly string[] = ["profiles", "entities", "config"];
 
 interface ProfileInfo {
   name: string;
@@ -93,18 +84,22 @@ interface StatusInfo {
   issues: string[];
 }
 
-interface PreviewResponse {
-  profile: string;
-  read: Record<string, string[]>;
-  control: Record<string, string[]>;
-  scripts: { entity_id: string; tier: string }[];
-  hidden: Record<string, number>;
-  labels: Record<string, string>;
+interface Choice {
+  value: string;
+  label: string;
+}
+
+interface Facets {
+  clients: string[];
+  tools: string[];
+  areas?: Choice[];
+  floors?: Choice[];
+  integrations?: Choice[];
 }
 
 interface AuditResponse {
   records: AuditRecord[];
-  facets: { clients: string[]; tools: string[] };
+  facets: Facets;
 }
 
 interface SelectOption {
@@ -118,49 +113,12 @@ type SelectEvent = CustomEvent<{ value?: string | number }>;
 
 const DECISION_LABEL: Record<string, string> = { allow: "Allowed", deny: "Denied", ask: "Asked" };
 
-const DOMAIN_ICONS: Record<string, string> = {
-  automation: "mdi:robot",
-  binary_sensor: "mdi:checkbox-marked-circle-outline",
-  button: "mdi:gesture-tap-button",
-  camera: "mdi:cctv",
-  climate: "mdi:thermostat",
-  cover: "mdi:window-shutter",
-  event: "mdi:calendar-star",
-  fan: "mdi:fan",
-  humidifier: "mdi:air-humidifier",
-  input_boolean: "mdi:toggle-switch",
-  input_number: "mdi:ray-vertex",
-  input_select: "mdi:format-list-bulleted",
-  light: "mdi:lightbulb",
-  lock: "mdi:lock",
-  media_player: "mdi:cast",
-  number: "mdi:ray-vertex",
-  person: "mdi:account",
-  scene: "mdi:palette",
-  script: "mdi:script-text",
-  select: "mdi:format-list-bulleted",
-  sensor: "mdi:gauge",
-  switch: "mdi:toggle-switch",
-  vacuum: "mdi:robot-vacuum",
-};
-
 function releaseSubscription(unsubscribe: () => void | Promise<void>): void {
   try {
     void Promise.resolve(unsubscribe()).catch(() => undefined);
   } catch {
     // The socket may already be gone.
   }
-}
-
-function errorMessage(error: unknown): string {
-  if (typeof error === "string") return error;
-  if (error !== null && typeof error === "object") {
-    const message = (error as { message?: unknown }).message;
-    if (typeof message === "string" && message) return message;
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "string" && code) return code.replaceAll("_", " ");
-  }
-  return "Something went wrong. Try again.";
 }
 
 // Audit `rule` codes that are not label rules, in words (§15.1).
@@ -183,41 +141,6 @@ function ruleText(rule: string): string {
   return rule.replaceAll("_", " ");
 }
 
-const PROFILE_NAMES: Record<string, string> = {
-  claude_chat: "Claude chat",
-  claude_code: "Claude Code",
-  log_agent: "Log agent",
-};
-
-function profileName(name: string): string {
-  return PROFILE_NAMES[name] ?? humanize(name);
-}
-
-// Why entities are invisible to a profile (`hidden` in mcpguard/policy/preview).
-const HIDDEN_REASONS: { key: string; title: string; text: string }[] = [
-  { key: "unlabelled", title: "Not labelled", text: "No AI label gives this profile access. Default deny." },
-  { key: "denied_domain", title: "Always denied", text: "Locks, alarms, cameras, people and trackers, scripts, automations, helpers and other sensitive domains." },
-  { key: "never_label", title: "Labelled AI never", text: "Blocked for every profile, whatever else it is labelled." },
-  { key: "profile_rule", title: "Denied by this profile", text: "A deny rule in the profile matches." },
-  { key: "ha_hidden", title: "Hidden or disabled in Home Assistant", text: "Agents never see these." },
-  { key: "mcpguard", title: "MCP Guard itself", text: "The kill switch and MCP Guard sensors." },
-];
-
-const LABEL_LINKS: { role: string; name: string }[] = [
-  { role: "ai_read", name: "AI read" },
-  { role: "ai_control", name: "AI control" },
-  { role: "ai_ask", name: "AI ask" },
-  { role: "ai_never", name: "AI never" },
-];
-
-// Above this many entities in one domain, its group starts collapsed.
-const GROUP_COLLAPSE_AT = 12;
-
-function humanize(value: string): string {
-  const text = value.replaceAll("_", " ").trim();
-  return text ? text.charAt(0).toUpperCase() + text.slice(1) : value;
-}
-
 class McpGuardPanel extends LitElement {
   static override properties = {
     hass: { attribute: false },
@@ -233,8 +156,6 @@ class McpGuardPanel extends LitElement {
     _connections: { state: true },
     _requests: { state: true },
     _records: { state: true },
-    _preview: { state: true },
-    _previewProfile: { state: true },
     _decisionFilter: { state: true },
     _busy: { state: true },
     _revokeTarget: { state: true },
@@ -253,7 +174,7 @@ class McpGuardPanel extends LitElement {
     _toolFilter: { state: true },
     _entityFilter: { state: true },
     _facets: { state: true },
-    _permSearch: { state: true },
+    _placeFilter: { state: true },
   };
 
   declare hass: HomeAssistant | undefined;
@@ -269,8 +190,6 @@ class McpGuardPanel extends LitElement {
   declare _connections: ConnectionInfo[];
   declare _requests: ConnectionRequest[];
   declare _records: AuditRecord[];
-  declare _preview: PreviewResponse | undefined;
-  declare _previewProfile: string;
   declare _decisionFilter: string;
   declare _busy: string;
   declare _revokeTarget: ConnectionInfo | undefined;
@@ -288,8 +207,8 @@ class McpGuardPanel extends LitElement {
   declare _clientFilter: string;
   declare _toolFilter: string;
   declare _entityFilter: string;
-  declare _facets: { clients: string[]; tools: string[] };
-  declare _permSearch: string;
+  declare _facets: Facets;
+  declare _placeFilter: { area_id: string; floor_id: string; integration: string };
 
   private _connected = false;
   private _loadRequested = false;
@@ -312,8 +231,6 @@ class McpGuardPanel extends LitElement {
     this._connections = [];
     this._requests = [];
     this._records = [];
-    this._preview = undefined;
-    this._previewProfile = "";
     this._decisionFilter = "all";
     this._busy = "";
     this._revokeTarget = undefined;
@@ -332,7 +249,7 @@ class McpGuardPanel extends LitElement {
     this._toolFilter = "all";
     this._entityFilter = "";
     this._facets = { clients: [], tools: [] };
-    this._permSearch = "";
+    this._placeFilter = { area_id: "all", floor_id: "all", integration: "all" };
   }
 
   override connectedCallback(): void {
@@ -373,7 +290,6 @@ class McpGuardPanel extends LitElement {
     if (tab !== this._tab) {
       this._tab = tab;
       this._actionError = "";
-      this._preview = undefined;
       if (this.hass) void this._load(true);
     }
   };
@@ -387,8 +303,9 @@ class McpGuardPanel extends LitElement {
       tail = routePath.startsWith(prefix) ? routePath.slice(prefix.length) : routePath;
     }
     const clean = tail.replace(/^\/+|\/+$/g, "").split("/")[0];
-    if (clean === "activity" || clean === "permissions" || clean === "connections") {
-      return clean;
+    if (clean === "permissions") return "profiles"; // the old tab
+    if (clean === "activity" || clean === "connections" || ACCESS_VIEWS.includes(clean ?? "")) {
+      return clean as TabId;
     }
     return "connections";
   }
@@ -398,7 +315,6 @@ class McpGuardPanel extends LitElement {
     if (tab !== this._tab) {
       this._tab = tab;
       this._actionError = "";
-      this._preview = undefined;
       if (this.hass) void this._load(true);
     }
   }
@@ -408,7 +324,6 @@ class McpGuardPanel extends LitElement {
     this._tab = tab;
     this._actionError = "";
     this._loadError = "";
-    this._preview = undefined;
     const path = tab === "connections" ? "/mcpguard/connections" : `/mcpguard/${tab}`;
     if (window.location.pathname !== path) {
       // Keep HA's history bookkeeping so its back navigation and dialog state
@@ -532,13 +447,6 @@ class McpGuardPanel extends LitElement {
     }
   }
 
-  private _ensurePreviewProfile(): void {
-    if (!this._profiles.some((profile) => profile.name === this._previewProfile)) {
-      const preferred = this._profiles.find((profile) => profile.name === "claude_chat") ?? this._profiles[0];
-      this._previewProfile = preferred?.name ?? "";
-    }
-  }
-
   private _noAskProfiles(): ProfileInfo[] {
     return this._profiles.filter((profile) => !profile.ask_tier);
   }
@@ -580,28 +488,18 @@ class McpGuardPanel extends LitElement {
         if (this._toolFilter !== "all") query.tool = this._toolFilter;
         const entity = this._entityFilter.trim().toLowerCase();
         if (entity) query.entity_id = entity;
+        for (const [key, value] of Object.entries(this._placeFilter)) {
+          if (value !== "all") query[key] = value;
+        }
         const result = await hass.callWS<AuditResponse>(query);
         if (seq !== this._seq) return;
         this._records = result.records;
         this._facets = result.facets ?? { clients: [], tools: [] };
         this._loadError = "";
       } else {
-        const profiles = await hass.callWS<ProfilesResponse>({ type: "mcpguard/profiles/list" });
+        // Profiles, Entities and Config load their own data.
+        await this._access()?.reload();
         if (seq !== this._seq) return;
-        this._profiles = profiles.profiles;
-        this._clients = profiles.clients;
-        this._ensurePreviewProfile();
-        if (!this._previewProfile) {
-          this._preview = undefined;
-          this._loadError = "";
-          return;
-        }
-        const preview = await hass.callWS<PreviewResponse>({
-          type: "mcpguard/policy/preview",
-          profile: this._previewProfile,
-        });
-        if (seq !== this._seq) return;
-        this._preview = preview;
         this._loadError = "";
       }
     } catch (error) {
@@ -788,15 +686,6 @@ class McpGuardPanel extends LitElement {
     }
   }
 
-  private _onPreviewProfileSelected(event: SelectEvent): void {
-    event.stopPropagation();
-    const profile = event.detail.value;
-    if (typeof profile !== "string" || !profile || profile === this._previewProfile) return;
-    this._previewProfile = profile;
-    this._preview = undefined;
-    void this._load(true);
-  }
-
   private _onFacetSelected(which: "client" | "tool", event: SelectEvent): void {
     event.stopPropagation();
     const value = event.detail.value;
@@ -822,7 +711,32 @@ class McpGuardPanel extends LitElement {
     }, 400);
   }
 
+  private _onPlaceSelected(key: "area_id" | "floor_id" | "integration", event: SelectEvent): void {
+    event.stopPropagation();
+    const value = event.detail.value;
+    if (typeof value !== "string" || value === this._placeFilter[key]) return;
+    this._placeFilter = { ...this._placeFilter, [key]: value };
+    void this._load(false);
+  }
+
+  private _renderPlaceFilter(key: "area_id" | "floor_id" | "integration", label: string, choices: Choice[] = []) {
+    const current = this._placeFilter[key];
+    const options: SelectOption[] = [{ value: "all", label: `All ${label.toLowerCase()}s` }, ...choices];
+    if (current !== "all" && !choices.some((choice) => choice.value === current)) {
+      options.push({ value: current, label: current });
+    }
+    if (choices.length === 0 && current === "all") return nothing;
+    return html`<ha-select
+      class="filter-select"
+      label=${label}
+      .options=${options}
+      .value=${current}
+      @selected=${(event: SelectEvent) => this._onPlaceSelected(key, event)}
+    ></ha-select>`;
+  }
+
   private _clearActivityFilters(): void {
+    this._placeFilter = { area_id: "all", floor_id: "all", integration: "all" };
     this._decisionFilter = "all";
     this._clientFilter = "all";
     this._toolFilter = "all";
@@ -835,7 +749,8 @@ class McpGuardPanel extends LitElement {
       this._decisionFilter !== "all" ||
       this._clientFilter !== "all" ||
       this._toolFilter !== "all" ||
-      this._entityFilter.trim() !== ""
+      this._entityFilter.trim() !== "" ||
+      Object.values(this._placeFilter).some((value) => value !== "all")
     );
   }
 
@@ -888,11 +803,6 @@ class McpGuardPanel extends LitElement {
   private _entityName(entityId: string): string {
     const name = this.hass?.states?.[entityId]?.attributes?.friendly_name;
     return typeof name === "string" && name ? name : entityId;
-  }
-
-  private _domainIcon(entityId: string): string {
-    const domain = entityId.split(".")[0] ?? "";
-    return DOMAIN_ICONS[domain] ?? "mdi:cube-outline";
   }
 
   private _activityTitle(record: AuditRecord): string {
@@ -954,7 +864,7 @@ class McpGuardPanel extends LitElement {
     const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
     if (!keys.includes(event.key)) return;
     event.preventDefault();
-    const tabs: TabId[] = ["connections", "activity", "permissions"];
+    const tabs: TabId[] = TABS.map((tab) => tab.id);
     let index = tabs.indexOf(this._tab);
     if (event.key === "Home") {
       index = 0;
@@ -1274,6 +1184,9 @@ class McpGuardPanel extends LitElement {
               .value=${this._toolFilter}
               @selected=${(event: SelectEvent) => this._onFacetSelected("tool", event)}
             ></ha-select>
+            ${this._renderPlaceFilter("area_id", "Area", this._facets.areas)}
+            ${this._renderPlaceFilter("floor_id", "Floor", this._facets.floors)}
+            ${this._renderPlaceFilter("integration", "Integration", this._facets.integrations)}
             <ha-input
               class="filter-input"
               label="Entity"
@@ -1297,234 +1210,6 @@ class McpGuardPanel extends LitElement {
               : this._records.map((record) => this._renderActivityRecord(record))}
           </div>
         </ha-card>
-      </div>
-    `;
-  }
-
-  private _renderEntity(entityId: string) {
-    const name = this._entityName(entityId);
-    return html`
-      <div class="entity" title=${entityId}>
-        <ha-icon icon=${this._domainIcon(entityId)}></ha-icon>
-        <div class="entity-text">
-          <div class="entity-name">${name}</div>
-          <div class="entity-id">${entityId}</div>
-        </div>
-      </div>
-    `;
-  }
-
-  private _matchesSearch(entityId: string): boolean {
-    const query = this._permSearch.trim().toLowerCase();
-    if (!query) return true;
-    return entityId.includes(query) || this._entityName(entityId).toLowerCase().includes(query);
-  }
-
-  private _renderTierGroups(data: Record<string, string[]>, emptyText: string) {
-    const tiers = ["allow", "ask"].filter((tier) => (data[tier]?.length ?? 0) > 0);
-    if (tiers.length === 0) {
-      return html`<div class="empty small">${emptyText}</div>`;
-    }
-    const searching = this._permSearch.trim() !== "";
-    return html`
-      ${tiers.map((tier) => {
-        const all = data[tier] ?? [];
-        const matches = all.filter((entityId) => this._matchesSearch(entityId)).sort();
-        const byDomain = new Map<string, string[]>();
-        for (const entityId of matches) {
-          const domain = entityId.split(".")[0] ?? "";
-          byDomain.set(domain, [...(byDomain.get(domain) ?? []), entityId]);
-        }
-        const groups = [...byDomain.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
-        return html`
-          <section class="tier-group">
-            <div class="section-label">
-              <span class="badge ${tier}">${tier === "allow" ? "Allowed" : "Needs approval"}</span>
-              <span class="count">${searching ? `${matches.length} of ${all.length}` : all.length}</span>
-            </div>
-            ${groups.length === 0
-              ? html`<div class="empty small">No matches.</div>`
-              : groups.map(
-                  ([domain, ids]) => html`
-                    <ha-expansion-panel
-                      outlined
-                      class="domain-group"
-                      .header=${`${humanize(domain)} · ${ids.length}`}
-                      .expanded=${searching || ids.length <= GROUP_COLLAPSE_AT}
-                    >
-                      <div class="entity-grid">${ids.map((entityId) => this._renderEntity(entityId))}</div>
-                    </ha-expansion-panel>
-                  `,
-                )}
-          </section>
-        `;
-      })}
-    `;
-  }
-
-  private _renderHidden(preview: PreviewResponse) {
-    const hidden = preview.hidden ?? {};
-    const rows = HIDDEN_REASONS.filter((reason) => (hidden[reason.key] ?? 0) > 0);
-    if (rows.length === 0) return nothing;
-    const total = rows.reduce((sum, reason) => sum + (hidden[reason.key] ?? 0), 0);
-    return html`
-      <ha-card>
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">Hidden from this profile</h2>
-            <p class="card-subtitle">
-              ${total} ${total === 1 ? "entity" : "entities"} this profile cannot see. Agents are not told these exist.
-            </p>
-          </div>
-        </div>
-        <div class="card-body">
-          ${rows.map(
-            (reason) => html`
-              <div class="row">
-                <div class="row-main">
-                  <div class="row-title">
-                    <span>${reason.title}</span>
-                    <span class="count">${hidden[reason.key]}</span>
-                  </div>
-                  <div class="row-meta">${reason.text}</div>
-                </div>
-              </div>
-            `,
-          )}
-        </div>
-      </ha-card>
-    `;
-  }
-
-  private _renderLabelLinks(labels: Record<string, string>) {
-    const links = LABEL_LINKS.filter((link) => labels[link.role]);
-    if (links.length === 0) return nothing;
-    return html`
-      <div class="label-links">
-        <span class="hint-inline">Change access with labels in Home Assistant:</span>
-        ${links.map((link) => {
-          const path = `/config/entities?label=${encodeURIComponent(labels[link.role] ?? "")}`;
-          return html`<a class="label-link" href=${path} @click=${(event: Event) => this._goTo(event, path)}
-            >${link.name}</a
-          >`;
-        })}
-      </div>
-    `;
-  }
-
-  private _renderPermissions() {
-    const profile = this._profiles.find((item) => item.name === this._previewProfile);
-    const preview = this._preview;
-    const profileOptions: SelectOption[] = this._profiles.map((item) => ({
-      value: item.name,
-      label: profileName(item.name),
-      secondary: item.ask_tier ? "Approvals enabled" : "No approval prompts",
-    }));
-    return html`
-      <div class="stack">
-        <ha-card>
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">Permissions</h2>
-              <p class="card-subtitle">What this profile can read and control. Everything else is denied.</p>
-            </div>
-          </div>
-          <div class="card-body padded">
-            ${this._profiles.length === 0
-              ? this._renderEmpty("mdi:shield-off-outline", "No profiles available", "Fix the integration policy to preview permissions.")
-              : html`
-                  <ha-select
-                    label="Profile"
-                    .options=${profileOptions}
-                    .value=${this._previewProfile}
-                    .disabled=${this._loading}
-                    @selected=${this._onPreviewProfileSelected}
-                  ></ha-select>
-                  ${profile
-                    ? html`
-                        <p class="hint">
-                          ${profile.ask_tier
-                            ? "Actions marked Ask wait for your approval."
-                            : "This profile has no ask tier, so actions that would ask are denied."}
-                        </p>
-                      `
-                    : nothing}
-                  ${preview ? this._renderLabelLinks(preview.labels ?? {}) : nothing}
-                  <ha-input
-                    class="perm-search"
-                    label="Search entities"
-                    placeholder="Name or entity ID"
-                    .value=${this._permSearch}
-                    @input=${(event: Event) => {
-                      this._permSearch = (event.target as HTMLInputElement).value ?? "";
-                    }}
-                  ></ha-input>
-                `}
-          </div>
-        </ha-card>
-        ${preview
-          ? html`
-              <ha-card>
-                <div class="card-head">
-                  <div>
-                    <h2 class="card-title">Read access</h2>
-                    <p class="card-subtitle">Entities this profile can inspect.</p>
-                  </div>
-                </div>
-                <div class="card-body">${this._renderTierGroups(preview.read, "No readable entities.")}</div>
-              </ha-card>
-              <ha-card>
-                <div class="card-head">
-                  <div>
-                    <h2 class="card-title">Control access</h2>
-                    <p class="card-subtitle">
-                      What this profile can switch. Allowed entities change straight away. Entities that need
-                      approval are refused for now: approval prompts for actions arrive in a later version.
-                    </p>
-                  </div>
-                </div>
-                <div class="card-body">${this._renderTierGroups(preview.control, "No controllable entities.")}</div>
-              </ha-card>
-              ${preview.scripts.length
-                ? html`
-                    <ha-card>
-                      <div class="card-head">
-                        <div>
-                          <h2 class="card-title">Scripts</h2>
-                          <p class="card-subtitle">Scripts this profile may run.</p>
-                        </div>
-                      </div>
-                      <div class="card-body">
-                        ${preview.scripts.map(
-                          (script) => html`
-                            <div class="row">
-                              <div class="icon-tile neutral">
-                                <ha-icon icon="mdi:script-text"></ha-icon>
-                              </div>
-                              <div class="row-main">
-                                <div class="row-title">
-                                  <span>${this._entityName(script.entity_id)}</span>
-                                  <span class="badge ${script.tier}">${humanize(script.tier)}</span>
-                                </div>
-                                <div class="row-meta">${script.entity_id}</div>
-                              </div>
-                            </div>
-                          `,
-                        )}
-                      </div>
-                    </ha-card>
-                  `
-                : nothing}
-              ${this._renderHidden(preview)}
-              <div class="security-note">
-                <ha-icon icon="mdi:lock-outline"></ha-icon>
-                <span>
-                  AI never, AI protected, MCP Guard's own entities and always-denied domains cannot be overridden by a
-                  profile.
-                </span>
-              </div>
-            `
-          : nothing}
       </div>
     `;
   }
@@ -1644,7 +1329,7 @@ class McpGuardPanel extends LitElement {
   }
 
   private _renderContent() {
-    if (this._loading) {
+    if (this._loading && !this._isAccess()) {
       return html`
         <div class="loading">
           <ha-spinner></ha-spinner>
@@ -1654,7 +1339,7 @@ class McpGuardPanel extends LitElement {
     }
     if (this._tab === "connections") return this._renderConnections();
     if (this._tab === "activity") return this._renderActivity();
-    return this._renderPermissions();
+    return nothing;
   }
 
   private _renderStatus() {
@@ -1718,13 +1403,29 @@ class McpGuardPanel extends LitElement {
     return html`
       <div id="${tab}-panel" class="tab-panel" role="tabpanel" aria-labelledby="tab-${tab}">
         ${this._renderContent()}
+        <!-- One element for all three access tabs, so an unsaved draft survives switching between them. -->
+        <mcpguard-access
+          .hass=${this.hass}
+          .narrow=${this.narrow}
+          .view=${this._isAccess() ? (tab as AccessView) : "profiles"}
+          ?hidden=${!this._isAccess()}
+          @mcpguard-navigate=${(event: CustomEvent<{ view: TabId }>) => this._navigate(event.detail.view)}
+        ></mcpguard-access>
       </div>
     `;
   }
 
+  private _isAccess(): boolean {
+    return ACCESS_VIEWS.includes(this._tab);
+  }
+
+  private _access(): McpGuardAccess | null {
+    return this.shadowRoot?.querySelector("mcpguard-access") ?? null;
+  }
+
   protected override render() {
     return html`
-      <div class="page">
+      <div class="page ${this._isAccess() ? "wide" : ""}">
         <div class="page-header">
           <div class="heading">
             <div class="title-row">
@@ -1747,8 +1448,7 @@ class McpGuardPanel extends LitElement {
           aria-orientation="horizontal"
           @keydown=${this._onTabKeydown}
         >
-          ${this._renderTab("connections", "Connections")} ${this._renderTab("activity", "Activity")}
-          ${this._renderTab("permissions", "Permissions")}
+          ${TABS.map((tab) => this._renderTab(tab.id, tab.label))}
         </nav>
         ${this._actionError
           ? html`<ha-alert
@@ -1787,6 +1487,9 @@ class McpGuardPanel extends LitElement {
     *::before,
     *::after {
       box-sizing: border-box;
+    }
+    .page.wide {
+      max-width: 1440px;
     }
     .page {
       max-width: 960px;
@@ -2043,10 +1746,6 @@ class McpGuardPanel extends LitElement {
       padding: 36px 16px;
       text-align: center;
     }
-    .empty.small {
-      padding: 20px 8px;
-      font-size: 13px;
-    }
     .empty ha-icon {
       --mdc-icon-size: 34px;
       opacity: 0.7;
@@ -2084,12 +1783,6 @@ class McpGuardPanel extends LitElement {
     .fields dd {
       margin: 0;
       overflow-wrap: anywhere;
-    }
-    .head-actions {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
     }
     .connect {
       display: flex;
@@ -2137,37 +1830,7 @@ class McpGuardPanel extends LitElement {
     .filter-input {
       min-width: 180px;
     }
-    .perm-search {
-      display: block;
-      margin-top: 12px;
-    }
-    .label-links {
-      align-items: center;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px 8px;
-      margin-top: 12px;
-    }
-    .hint-inline {
-      color: var(--secondary-text-color);
-      font-size: 13px;
-    }
-    .label-link {
-      border: 1px solid var(--divider-color);
-      border-radius: 999px;
-      color: var(--primary-color);
-      font-size: 12.5px;
-      padding: 2px 10px;
-      text-decoration: none;
-    }
-    .label-link:hover {
-      background: var(--secondary-background-color, rgba(127, 127, 127, 0.08));
-    }
-    .domain-group {
-      display: block;
-      margin-bottom: 8px;
-      --expansion-panel-content-padding: 0 12px 12px;
-    }
+    @media (max-width: 700px) {
     .alert-action {
       /* ha-alert's action column is narrow; keep "Turn on" on one line. */
       flex-shrink: 0;
@@ -2191,27 +1854,6 @@ class McpGuardPanel extends LitElement {
       line-height: 1.45;
       margin: 12px 0 0;
     }
-    .tier-group + .tier-group {
-      margin-top: 18px;
-    }
-    .tier-group:first-child {
-      margin-top: 8px;
-    }
-    .section-label {
-      align-items: center;
-      display: flex;
-      gap: 8px;
-      margin: 0 0 8px;
-    }
-    .count {
-      color: var(--secondary-text-color);
-      font-size: 12px;
-    }
-    .entity-grid {
-      display: grid;
-      gap: 8px;
-      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    }
     .entity {
       align-items: center;
       border: 1px solid var(--divider-color);
@@ -2225,37 +1867,6 @@ class McpGuardPanel extends LitElement {
       --mdc-icon-size: 20px;
       color: var(--secondary-text-color);
       flex-shrink: 0;
-    }
-    .entity-text {
-      min-width: 0;
-    }
-    .entity-name {
-      font-size: 13px;
-      font-weight: 500;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .entity-id {
-      color: var(--secondary-text-color);
-      font-size: 11.5px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .security-note {
-      align-items: flex-start;
-      color: var(--secondary-text-color);
-      display: flex;
-      font-size: 12.5px;
-      gap: 8px;
-      line-height: 1.45;
-      padding: 0 4px;
-    }
-    .security-note ha-icon {
-      --mdc-icon-size: 18px;
-      flex-shrink: 0;
-      margin-top: 1px;
     }
     .dialog-body {
       display: flex;
@@ -2278,11 +1889,6 @@ class McpGuardPanel extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 6px;
-    }
-    .field-label {
-      color: var(--secondary-text-color);
-      font-size: 13px;
-      font-weight: 500;
     }
     .field input {
       background: var(--card-background-color);

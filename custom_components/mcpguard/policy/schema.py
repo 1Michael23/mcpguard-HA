@@ -59,6 +59,7 @@ SELECTOR = vol.Schema(
         vol.Optional("labels", default=list): _ids,
         vol.Optional("areas", default=list): _ids,
         vol.Optional("floors", default=list): _ids,
+        vol.Optional("integrations", default=list): _ids,
         vol.Optional("domains", default=list): _ids,
         vol.Optional("entity_ids", default=list): _ids,
     }

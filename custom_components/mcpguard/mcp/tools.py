@@ -38,6 +38,7 @@ from ..resolve import (
     reject_templates,
     resolve_target,
 )
+from . import history
 
 if TYPE_CHECKING:
     from ..runtime import Runtime
@@ -212,12 +213,23 @@ def _match_area(fb: FactsBuilder, query: str) -> str | None:
     return None
 
 
+def _match_floor(fb: FactsBuilder, query: str) -> str | None:
+    if fb.floors.async_get_floor(query):
+        return query
+    q = query.casefold()
+    return next((f.floor_id for f in fb.floors.async_list_floors() if f.name.casefold() == q), None)
+
+
 async def _list_entities(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> dict[str, Any]:
     fb = FactsBuilder(ctx.rt.hass)
-    area_id = None
+    area_id = floor_id = None
     if args.get("area"):
         area_id = _match_area(fb, args["area"])
         if area_id is None:
+            return tool_result({"entities": [], "truncated": False})
+    if args.get("floor"):
+        floor_id = _match_floor(fb, args["floor"])
+        if floor_id is None:
             return tool_result({"entities": [], "truncated": False})
     query = (args.get("query") or "").casefold()
     rows: list[dict[str, Any]] = []
@@ -225,6 +237,10 @@ async def _list_entities(ctx: ToolContext, args: dict[str, Any], rec: AuditRecor
         if args.get("domain") and facts.domain != args["domain"]:
             continue
         if area_id is not None and facts.area_id != area_id:
+            continue
+        if floor_id is not None and facts.floor_id != floor_id:
+            continue
+        if args.get("integration") and facts.platform != args["integration"]:
             continue
         name = _name(state)
         if query and query not in state.entity_id and query not in name.casefold():
@@ -297,79 +313,79 @@ async def _get_state(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -
 
 # ---- get_history (§9.4) -------------------------------------------------------------------
 
-MAX_POINTS = 200
+MAX_HISTORY_ENTITIES = 10
+MAX_HISTORY_DAYS = 3660
 
 
-def _downsample(points: list[tuple[datetime, str]], start: datetime, end: datetime) -> list[dict[str, Any]]:
-    if len(points) <= MAX_POINTS:
-        return [{"t": t.isoformat(), "state": _num(v)} for t, v in points]
-    width = (end - start) / MAX_POINTS
-    buckets: dict[int, list[tuple[datetime, str]]] = {}
-    for t, v in points:
-        idx = min(MAX_POINTS - 1, max(0, int((t - start) / width)))
-        buckets.setdefault(idx, []).append((t, v))
-    out = []
-    for idx in sorted(buckets):
-        vals = buckets[idx]
-        nums = [n for _, v in vals if isinstance(n := _num(v), float)]
-        t = start + width * idx
-        if len(nums) == len(vals):
-            out.append({"t": t.isoformat(), "state": round(sum(nums) / len(nums), 3)})
-        else:
-            out.append({"t": t.isoformat(), "state": _num(vals[-1][1])})
-    return out
+def _when(value: Any) -> datetime:
+    if not isinstance(value, str) or len(value) > 40:
+        raise vol.Invalid("expected an ISO 8601 date and time")
+    reject_templates(value)
+    parsed = dt_util.parse_datetime(value) or (
+        dt_util.start_of_local_day(d) if (d := dt_util.parse_date(value)) else None
+    )
+    if parsed is None:
+        raise vol.Invalid("expected an ISO 8601 date and time")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt_util.get_default_time_zone())  # the home's time zone
+    return dt_util.as_utc(parsed)
 
 
-def _num(value: str) -> float | str:
+def _history_ids(args: dict[str, Any]) -> list[str]:
+    raw = list(args.get("entity_ids") or [])
+    if "entity_id" in args:
+        raw.insert(0, args["entity_id"])
     try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return state_value(value)
-    return f if f == f and f not in (float("inf"), float("-inf")) else state_value(value)
+        ids = normalise_entity_ids(raw)
+    except TargetError as err:
+        raise ToolError(f"invalid entity_ids: {err}") from err
+    if not 1 <= len(ids) <= MAX_HISTORY_ENTITIES:
+        raise ToolError(f"give between 1 and {MAX_HISTORY_ENTITIES} entity IDs")
+    return ids
 
 
 async def _get_history(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> dict[str, Any]:
-    try:
-        (eid,) = normalise_entity_ids([args["entity_id"]])
-    except (TargetError, ValueError) as err:
-        raise ToolError("invalid entity_id") from err
+    ids = _history_ids(args)
     assert ctx.profile is not None and ctx.rt.policy is not None
     hass = ctx.rt.hass
+    now = dt_util.utcnow()
+    end = min(args.get("end") or now, now)
+    start = args.get("start") or end - timedelta(hours=args["hours"])
+    if start >= end:
+        raise ToolError("start must be before end (and in the past).")
+    if end - start > timedelta(days=MAX_HISTORY_DAYS):
+        raise ToolError(f"the span may be at most {MAX_HISTORY_DAYS} days; page through it with start/end.")
     fb = FactsBuilder(hass)
-    if not fb.usable(eid) or not is_visible(ctx.rt.policy, ctx.profile, fb.facts(eid)):
-        return tool_result({"entity_id": eid, "points": [], "not_visible": 1})
+    visible = [e for e in ids if fb.usable(e) and is_visible(ctx.rt.policy, ctx.profile, fb.facts(e))]
+    meta: dict[str, Any] = {
+        "start": history.iso(start),
+        "end": history.iso(end),
+        "not_visible": len(ids) - len(visible),
+    }
+    if not visible:
+        return tool_result({**meta, "series": []})
     if "recorder" not in hass.config.components:
         raise ToolError("History is not available (the recorder is not running).")
-    from homeassistant.components.recorder import get_instance, history  # noqa: PLC0415
-
-    end = dt_util.utcnow()
-    start = end - timedelta(hours=args["hours"])
-    raw = await get_instance(hass).async_add_executor_job(
-        lambda: history.get_significant_states(
-            hass,
-            start,
-            end,
-            [eid],
-            None,
-            include_start_time_state=True,
-            significant_changes_only=True,
-            minimal_response=False,
-            no_attributes=True,
-        )
-    )
-    points: list[tuple[datetime, str]] = []
-    for item in raw.get(eid, []):
-        if isinstance(item, State):
-            points.append((item.last_changed, item.state))
-        elif isinstance(item, dict) and "s" in item:  # compressed / minimal format
-            ts = item.get("lu") or item.get("last_updated") or item.get("lc")
-            when = datetime.fromtimestamp(ts, dt_util.UTC) if isinstance(ts, (int, float)) else start
-            points.append((when, str(item["s"])))
-        elif isinstance(item, dict) and "state" in item:
-            when = dt_util.parse_datetime(str(item.get("last_changed", ""))) or start
-            points.append((when, str(item["state"])))
-    rec.resolved_entities = [eid]
-    return tool_result({"entity_id": eid, "points": _downsample(points, start, end)})
+    budget = args["max_points"] // len(visible)
+    out: list[dict[str, Any]] = []
+    for eid in visible:
+        resolution = history.pick_resolution(args["resolution"], end - start, budget)
+        s = await history.series(hass, eid, start, end, resolution, budget)
+        if args["resolution"] == "auto" and resolution == "raw" and "next_start" in s:
+            # Too many changes for raw output: aggregate instead of cutting the day short.
+            resolution = history.finest_period(end - start, budget)
+            s = await history.series(hass, eid, start, end, resolution, budget)
+        state = hass.states.get(eid)
+        unit = state.attributes.get("unit_of_measurement") if state else None
+        out.append({**s, "resolution": resolution, "unit": sanitize_text(unit, 16) if isinstance(unit, str) else None})
+    rec.resolved_entities = visible
+    meta["truncated"] = any("next_start" in s for s in out)
+    if meta["truncated"]:
+        meta["hint"] = "Some series were cut at max_points; call again with start set to next_start."
+    if args["format"] == "csv":
+        summary = [{k: v for k, v in s.items() if k != "rows"} | {"row_count": len(s["rows"])} for s in out]
+        return tool_result({**meta, "format": "csv", "series": summary}, history.to_csv(out))
+    return tool_result({**meta, "series": out})
 
 
 # ---- list_areas (§9.5) --------------------------------------------------------------------
@@ -623,13 +639,16 @@ TOOLS: dict[str, Tool] = {
             title="List entities",
             description=(
                 "List Home Assistant entities you may see, with their state and whether you may "
-                "control them (allow, ask = needs the owner's approval, deny)."
+                "control them (allow, ask = needs the owner's approval, deny). Filter by domain, "
+                "area, floor, integration or text."
             ),
             input_schema={
                 "type": "object",
                 "properties": {
                     "domain": {"type": "string", "description": "For example light, climate, sensor"},
                     "area": {"type": "string", "description": "Area name or ID"},
+                    "floor": {"type": "string", "description": "Floor name or ID"},
+                    "integration": {"type": "string", "description": "Integration domain, e.g. hue, zha"},
                     "query": {"type": "string", "maxLength": 64, "description": "Matches entity ID or name"},
                     "verb": {"enum": [READ, CONTROL], "default": READ},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 100},
@@ -640,6 +659,8 @@ TOOLS: dict[str, Tool] = {
                 {
                     vol.Optional("domain"): vol.All(str, vol.Match(r"^[a-z_]{1,64}$")),
                     vol.Optional("area"): vol.All(str, vol.Length(min=1, max=128), reject_templates),
+                    vol.Optional("floor"): vol.All(str, vol.Length(min=1, max=128), reject_templates),
+                    vol.Optional("integration"): vol.All(str, vol.Match(r"^[a-z0-9_]{1,64}$")),
                     vol.Optional("query"): vol.All(str, vol.Length(max=64), reject_templates),
                     vol.Optional("verb", default=READ): vol.In([READ, CONTROL]),
                     vol.Optional("limit", default=100): _int_range(1, 200),
@@ -670,20 +691,38 @@ TOOLS: dict[str, Tool] = {
         Tool(
             name="get_history",
             title="Get history",
-            description="State history of one entity over the last 1-24 hours, up to 200 points.",
+            description=(
+                "History of up to 10 entities for analysis, from the last hours to years back. "
+                "resolution 'auto' returns state changes for spans up to a day, otherwise mean/min/max "
+                "(and 'change' for meters) per 5 minutes, hour, day, week or month: from long-term "
+                "statistics where Home Assistant keeps them, which go back years, else from recorded "
+                "states (about the last 10 days). Rows are [t, ...columns]. format 'csv' returns one CSV "
+                "table as text. If truncated, call again with start = next_start."
+            ),
             input_schema={
                 "type": "object",
-                "required": ["entity_id"],
                 "properties": {
-                    "entity_id": {"type": "string"},
-                    "hours": {"type": "integer", "minimum": 1, "maximum": 24, "default": 6},
+                    "entity_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10},
+                    "entity_id": {"type": "string", "description": "Shorthand for one entity"},
+                    "hours": {"type": "integer", "minimum": 1, "maximum": 8784, "default": 24},
+                    "start": {"type": "string", "description": "ISO 8601; overrides hours"},
+                    "end": {"type": "string", "description": "ISO 8601; default now"},
+                    "resolution": {"enum": list(history.RESOLUTIONS), "default": "auto"},
+                    "format": {"enum": ["rows", "csv"], "default": "rows"},
+                    "max_points": {"type": "integer", "minimum": 10, "maximum": 2000, "default": 1000},
                 },
                 "additionalProperties": False,
             },
             validator=vol.Schema(
                 {
-                    vol.Required("entity_id"): vol.All(str, vol.Length(max=255)),
-                    vol.Optional("hours", default=6): _int_range(1, 24),
+                    vol.Optional("entity_ids"): [vol.All(str, vol.Length(max=255))],
+                    vol.Optional("entity_id"): vol.All(str, vol.Length(max=255)),
+                    vol.Optional("hours", default=24): _int_range(1, 8784),
+                    vol.Optional("start"): _when,
+                    vol.Optional("end"): _when,
+                    vol.Optional("resolution", default="auto"): vol.In(history.RESOLUTIONS),
+                    vol.Optional("format", default="rows"): vol.In(["rows", "csv"]),
+                    vol.Optional("max_points", default=1000): _int_range(10, 2000),
                 }
             ),
             handler=_get_history,

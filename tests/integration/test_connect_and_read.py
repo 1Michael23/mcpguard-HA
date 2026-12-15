@@ -27,6 +27,7 @@ from custom_components.mcpguard.const import (
     TEXT,
     TOKEN,
 )
+from custom_components.mcpguard.mcp import history
 from custom_components.mcpguard.store import TokenStore
 
 from ..conftest import BASE, RESOURCE, Phone, call, challenge, connect, rpc, started, tap
@@ -388,7 +389,7 @@ async def test_read_tools(hass: HomeAssistant, client: Any, phone: Phone) -> Non
     }
 
     hist = (await call(client, token, "get_history", {"entity_id": "switch.rack"}))["structuredContent"]
-    assert hist["not_visible"] == 1 and hist["points"] == []
+    assert hist["not_visible"] == 1 and hist["series"] == []
 
 
 @pytest.mark.usefixtures("home")
@@ -635,13 +636,25 @@ async def test_history_positive_path(
     monkeypatch.setattr("homeassistant.components.recorder.get_instance", lambda _hass: FakeRecorder())
     monkeypatch.setattr("homeassistant.components.recorder.history.get_significant_states", fake_history)
     result = await call(client, token, "get_history", {"entity_id": "LIGHT.Office_Lamp", "hours": 1})
-    assert result["structuredContent"] == {
-        "entity_id": eid,
-        "points": [
-            {"t": (now - timedelta(minutes=30)).isoformat(), "state": "on"},
-            {"t": (now - timedelta(minutes=10)).isoformat(), "state": 22.5},
-        ],
-    }
+    got = result["structuredContent"]
+    assert got["not_visible"] == 0 and got["truncated"] is False
+    assert got["series"] == [
+        {
+            "entity_id": eid,
+            "source": "history",
+            "resolution": "raw",
+            "unit": None,
+            "columns": ["t", "state"],
+            "rows": [
+                [history.iso(now - timedelta(minutes=30)), "on"],
+                [history.iso(now - timedelta(minutes=10)), 22.5],
+            ],
+        }
+    ]
+    as_csv = await call(client, token, "get_history", {"entity_id": eid, "hours": 1, "format": "csv"})
+    assert as_csv["content"][0]["text"].splitlines()[0] == "entity_id,t,state,mean,min,max,change"
+    assert as_csv["structuredContent"]["series"][0]["row_count"] == 2
+    assert "rows" not in as_csv["structuredContent"]["series"][0]
     assert captured["kwargs"]["no_attributes"] is True
     assert captured["args"][3] == [eid]
     rt = hass.data[DOMAIN]

@@ -1,0 +1,129 @@
+"""`get_history` against a real recorder (plan §9.4): long-term statistics, bucketing and paging."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.components.recorder.common import async_wait_recording_done
+
+from homeassistant.components.recorder.models import StatisticMeanType
+from homeassistant.components.recorder.statistics import async_import_statistics
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+
+from ..conftest import Phone, call, connect
+
+pytestmark = pytest.mark.usefixtures("cimd")
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(recorder_mock: Any, enable_custom_integrations: Any) -> None:
+    """Overrides the conftest fixture: the recorder must start before `hass` is created."""
+
+
+def _entity(hass: HomeAssistant, eid: str, labels: set[str]) -> None:
+    domain, object_id = eid.split(".")
+    reg = er.async_get(hass)
+    reg.async_get_or_create(domain, "test", object_id, suggested_object_id=object_id)
+    reg.async_update_entity(eid, labels=labels)
+
+
+@pytest.fixture
+async def token(hass: HomeAssistant, guard: MockConfigEntry, client: Any, phone: Phone) -> str:
+    _entity(hass, "sensor.power", {"ai_read"})
+    hass.states.async_set("sensor.power", "100", {"unit_of_measurement": "W", "state_class": "measurement"})
+    _entity(hass, "sensor.secret", set())
+    hass.states.async_set("sensor.secret", "1")
+    return str((await connect(hass, client, phone))["access_token"])
+
+
+async def _import_hours(hass: HomeAssistant, hours: int) -> str:
+    start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) - timedelta(hours=hours)
+    metadata: Any = {
+        "mean_type": StatisticMeanType.ARITHMETIC,
+        "has_sum": False,
+        "name": None,
+        "source": "recorder",
+        "statistic_id": "sensor.power",
+        "unit_class": None,
+        "unit_of_measurement": "W",
+    }
+    rows: Any = [
+        {"start": start + timedelta(hours=i), "mean": float(i), "min": float(i) - 1, "max": float(i) + 1}
+        for i in range(hours)
+    ]
+    async_import_statistics(hass, metadata, rows)
+    await async_wait_recording_done(hass)
+    return start.isoformat()
+
+
+async def test_statistics_span_years_and_pages(hass: HomeAssistant, client: Any, token: str) -> None:
+    start = await _import_hours(hass, 72)
+    got = await call(
+        client,
+        token,
+        "get_history",
+        {"entity_ids": ["sensor.power", "sensor.secret"], "start": start, "resolution": "hour"},
+    )
+    out = got["structuredContent"]
+    assert out["not_visible"] == 1  # P5: the unlabelled sensor is only counted
+    (series,) = out["series"]
+    assert (series["source"], series["resolution"], series["unit"]) == ("statistics", "hour", "W")
+    assert series["columns"] == ["t", "mean", "min", "max"]
+    assert len(series["rows"]) == 72
+    assert series["rows"][0][1:] == [0.0, -1.0, 1.0]
+
+    page = await call(
+        client,
+        token,
+        "get_history",
+        {"entity_id": "sensor.power", "start": start, "resolution": "hour", "max_points": 50},
+    )
+    first = page["structuredContent"]
+    assert first["truncated"] is True and len(first["series"][0]["rows"]) == 50
+    rest = await call(
+        client,
+        token,
+        "get_history",
+        {"entity_id": "sensor.power", "start": first["series"][0]["next_start"], "resolution": "hour"},
+    )
+    assert len(rest["structuredContent"]["series"][0]["rows"]) == 22
+
+    daily = await call(client, token, "get_history", {"entity_id": "sensor.power", "start": start, "resolution": "day"})
+    assert 3 <= len(daily["structuredContent"]["series"][0]["rows"]) <= 4
+
+
+async def test_bucketed_history_without_statistics(hass: HomeAssistant, client: Any, token: str) -> None:
+    for value in ("10", "20", "30"):
+        hass.states.async_set("sensor.power", value, {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+    await async_wait_recording_done(hass)
+    got = await call(client, token, "get_history", {"entity_id": "sensor.power", "hours": 2, "resolution": "hour"})
+    (series,) = got["structuredContent"]["series"]
+    assert series["source"] == "history"
+    assert series["columns"] == ["t", "mean", "min", "max"]
+    assert series["rows"][-1][1:] == [40.0, 10.0, 100.0]  # 100 is the state the fixture set first
+
+
+async def test_empty_range_carries_warning(hass: HomeAssistant, client: Any, token: str) -> None:
+    got = await call(
+        client, token, "get_history", {"entity_id": "sensor.power", "start": "2020-01-01", "end": "2020-01-02"}
+    )
+    (series,) = got["structuredContent"]["series"]
+    assert series["rows"] == []
+    assert "warning" in series
+
+
+async def test_bad_spans_rejected(client: Any, token: str) -> None:
+    for args in (
+        {"entity_id": "sensor.power", "start": "2026-01-02", "end": "2026-01-01"},
+        {"entity_id": "sensor.power", "start": "{{ now() }}"},
+        {"entity_id": "sensor.power", "start": "1990-01-01"},
+        {"entity_ids": [f"sensor.s{i}" for i in range(11)]},
+        {},
+    ):
+        assert (await call(client, token, "get_history", args))["isError"] is True, args

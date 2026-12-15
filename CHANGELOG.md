@@ -5,6 +5,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased] — 0.1.0 (M1 Connect and read)
 
+### Added (places and analysis)
+
+- Rules by integration as well as area and floor.
+
+### Changed (panel overhaul)
+
+- Permissions is replaced by three tabs built for large installs:
+  - **Profiles**: a graphical builder (parent, approval prompts, tools, read and control rules
+    by label, area, floor, integration, domain or entity, with a searchable multi-select picker;
+    limits and quiet hours). Changes are a draft with live counts and a Save/Discard bar.
+  - **Entities**: every entity for a profile in a virtualised table with what it allows and why,
+    filters by access, area, floor, integration, domain and AI label, and bulk AI labelling.
+  - **Config**: the whole policy as YAML, with Check (line/column errors and impact), Save,
+    Copy and Download.
+- New admin WebSocket commands `policy/get`, `policy/save`, `policy/entities` and
+  `labels/apply`; `policy/preview` and `policy/set_rules` are removed.
+- Activity filters by area, floor and integration; `list_entities` filters by floor and integration.
+- `get_history` for analysis: up to 10 entities, spans up to years using long-term statistics,
+  hourly/daily/weekly/monthly mean, min and max, compact columnar rows or CSV, and paging.
+
 ### Added (M3, allow-tier control)
 
 - `control` tool: turn on/off, brightness, colour temperature, temperature, HVAC and fan modes,
@@ -40,6 +60,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed (pre-release review)
 
+- The Profiles, Entities and Config editor is hidden while Connections or Activity is open; its
+  `:host { display: block }` style had overridden the `hidden` attribute.
+- Unsaved YAML edits are no longer silently replaced by a builder save, and copying a profile no
+  longer keeps its `inherit` link (Copies are independent).
+- `get_history` keeps sub-second timestamps for raw states, so paging cannot duplicate or reorder
+  changes within the same second, and adds a `warning` when the requested range is not covered by
+  the available history or statistics.
+- Control now requires read: a denied read also denies control (rule `read_denied`), so an agent
+  can never act on an entity it cannot see, and the Entities table no longer shows "Hidden / Allow".
+- Bucketed history with mixed numeric and string states degrades to states instead of presenting
+  a mean as a state; raw buckets are aligned to the requested start (documented).
+- Policy YAML caps aliases (32) against alias bombs, `policy/get` reports profile `usage` as
+  structured `{kind, name}` entries, and `labels/apply` caps each entity ID at 255 characters.
 - Successful read calls are recorded as `allow`, so the panel's "Allowed" filter finds them.
 - The "Lights and climate" preset asks only about smart plugs (`outlet` switches) and never
   labels configuration or diagnostic entities; on a real instance it had marked 133 device

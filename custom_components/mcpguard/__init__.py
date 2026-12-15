@@ -19,7 +19,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
-from . import panel, websocket
+from . import panel, websocket, websocket_policy
 from .approvals.broker import Broker
 from .audit import AuditLog
 from .const import (
@@ -48,6 +48,7 @@ type McpGuardConfigEntry = ConfigEntry[Runtime]
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     websocket.async_register(hass)
+    websocket_policy.async_register(hass)
     return True
 
 

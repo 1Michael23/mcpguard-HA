@@ -74,6 +74,8 @@ before running a real-instance test of `mcpguard`.
 - `http/mcp_view.py`, `mcp/protocol.py`, `mcp/tools.py` — MCP HTTP endpoint,
   JSON-RPC dispatch, and tool schemas/handlers: read tools (`whoami`,
   `list_entities`, `get_state`, `get_history`, `list_areas`) and `control` (M3).
+- `mcp/history.py` — `get_history` data: raw states, long-term statistics or
+  bucketed history, columnar rows and CSV.
 - `resolve.py` — §11 normalisation, target expansion (`resolve_target`: HA's
   target helper without group expansion, then MCP Guard's own depth-3 group
   expansion) and the freezing `fingerprint`.
@@ -100,8 +102,12 @@ before running a real-instance test of `mcpguard`.
 - `websocket.py` `mcpguard/status` feeds the panel's status strip (connector URL,
   kill switch looked up by unique ID, open repairs).
   `mcpguard/audit/query` also returns `facets` (distinct clients/tools, capped) for the
-  Activity filters; `mcpguard/policy/preview` returns `hidden` counts by reason and the
-  role→label-ID map. Those are admin-only; never surface hidden counts to agents (P5).
+  Activity filters. `websocket_policy.py` holds the access editor's commands:
+  `policy/get` (policy, YAML, usage, impact, choices), `policy/save` (builder data or
+  YAML; `validate_only` for drafts; audited, applied by the entry reload),
+  `policy/entities` (per-entity tiers and reasons for a profile, draft or stored) and
+  `labels/apply` (bulk AI role label). Those are admin-only; never surface hidden counts
+  to agents (P5).
 
 ## Conventions
 
@@ -127,6 +133,8 @@ before running a real-instance test of `mcpguard`.
   MCP Guard's own entities (`platform == mcpguard`), `AI never`, `AI protected`,
   and always-denied domains are invariant denials. No AI tool may approve, edit
   policy, import YAML, or disable the kill switch.
+- **Control requires read.** A denied read tier also denies control (rule
+  `read_denied`, plan §12.1); agents can never act on entities they cannot see.
 - **Never raise 401.** Every HTTP auth failure must be a returned JSON response,
   not an `HTTPUnauthorized` exception, to avoid HA's IP-ban middleware. Do not add
   IP bans or IP-based MCP/token rate limits (the authorize page has its own
@@ -163,8 +171,8 @@ before running a real-instance test of `mcpguard`.
   (`CONF_SYSTEM_USER` in entry data). Asks are refused (`needs_approval`) until
   M4 proposals exist. Tests use the `services` fixture in `tests/conftest.py`,
   which records calls instead of touching devices.
-- Size budget (plan G6/R7): the integration is about 5,700 raw lines of
-  Python after M3. Prefer simplifying over adding; see `STATUS.md` "Decisions needed".
+- Size budget (plan G6/R7): the integration is about 6,100 raw lines of
+  Python. Prefer simplifying over adding; see `STATUS.md` "Decisions needed".
 - Successful tool calls must finish their audit record with a `decision`; the panel
   filter and sensors rely on it.
 - Free-text tool arguments use `resolve.reject_templates`; entity IDs must be ASCII
@@ -178,7 +186,11 @@ before running a real-instance test of `mcpguard`.
 - Connection requests and the CIMD cache are currently **in memory**, not in
   `.storage` as plan §16 describes; they are lost on restart. This is a known open
   decision: persist them or update the plan.
-- Panel v1 covers Connections, Activity and Permissions; M4 proposal approval views
+- The panel has Connections, Activity, Profiles, Entities and Config. The last three are
+  one `mcpguard-access` element (`frontend/src/access.ts`) so a draft survives tab
+  changes; shared helpers live in `frontend/src/shared.ts`. Cells rendered inside
+  `ha-data-table` cannot use the element's classes (separate shadow root); use inline
+  styles there. M4 proposal approval views
   are still to come. Script/proposal/log tools, options-flow profile/clients/scripts/import-export, and most M2+
   shielding are not implemented yet. Sensors, diagnostics, and all six repairs are
   in place.

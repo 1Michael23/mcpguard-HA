@@ -18,11 +18,14 @@ import probatio as vol
 
 from homeassistant.components import websocket_api
 from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.helpers import (
+    entity_registry as er,
+    issue_registry as ir,
+)
+from homeassistant.loader import async_get_loaded_integration
 
-from .const import CONF_LABELS, DOMAIN
+from .const import DOMAIN
 from .facts import FactsBuilder
-from .policy.engine import CONTROL, READ, Tier, deny_reason, entity_tier
 from .policy.schema import profile_tools
 from .readfilter import sanitize_text
 from .runtime import Runtime
@@ -43,7 +46,6 @@ def async_register(hass: HomeAssistant) -> None:
         ws_requests_decide,
         ws_tokens_create_static,
         ws_audit_query,
-        ws_policy_preview,
         ws_subscribe,
     ):
         websocket_api.async_register_command(hass, handler)
@@ -285,13 +287,18 @@ async def ws_tokens_create_static(
         vol.Optional("decision"): str,
         vol.Optional("tool"): str,
         vol.Optional("entity_id"): str,
+        vol.Optional("area_id"): str,
+        vol.Optional("floor_id"): str,
+        vol.Optional("integration"): str,
         vol.Optional("limit", default=100): vol.All(int, vol.Range(1, 500)),
     }
 )
 @callback
 def ws_audit_query(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Records newest first. Area, floor and integration filters use where entities are *now*."""
     if (rt := _rt(hass, connection, msg["id"])) is None:
         return
+    fb = FactsBuilder(hass)
     connection.send_result(
         msg["id"],
         {
@@ -302,57 +309,70 @@ def ws_audit_query(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
                 decision=msg.get("decision"),
                 tool=msg.get("tool"),
                 entity_id=msg.get("entity_id"),
+                entity_match=_place_matcher(fb, msg.get("area_id"), msg.get("floor_id"), msg.get("integration")),
                 limit=msg["limit"],
             ),
             # Distinct values across the whole log, for the panel's filter menus.
-            "facets": rt.audit.facets(),
+            "facets": {**rt.audit.facets(), **_place_facets(hass, fb, rt)},
         },
     )
 
 
-@websocket_api.require_admin
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/policy/preview", vol.Required("profile"): str})
-@callback
-def ws_policy_preview(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Entities by tier for one profile (the panel's Permissions tab)."""
-    if (rt := _rt(hass, connection, msg["id"])) is None:
-        return
-    if rt.policy is None:
-        connection.send_error(msg["id"], "invalid_policy", rt.policy_error or "MCP Guard policy is invalid")
-        return
-    profile = rt.profile(msg["profile"])
-    if profile is None:
-        connection.send_error(msg["id"], "invalid_profile", "unknown profile")
-        return
-    fb = FactsBuilder(hass)
-    out: dict[str, dict[str, list[str]]] = {READ: {}, CONTROL: {}}
-    hidden: dict[str, int] = {}
-    for state in hass.states.async_all():
-        if not fb.usable(state.entity_id):
-            hidden["ha_hidden"] = hidden.get("ha_hidden", 0) + 1  # disabled or hidden in Home Assistant
-            continue
-        facts = fb.facts(state.entity_id)
-        for verb in (READ, CONTROL):
-            tier, rule = entity_tier(rt.policy, profile, verb, facts)
-            if tier is Tier.ASK and not profile.ask_tier:
-                tier = Tier.DENY  # asks become denies without an ask tier (§10.6)
-            out[verb].setdefault(tier.label, []).append(state.entity_id)
-            if verb == READ and tier is Tier.DENY:
-                reason = deny_reason(rt.policy, rule, facts)
-                hidden[reason] = hidden.get(reason, 0) + 1
-    connection.send_result(
-        msg["id"],
-        {
-            "profile": profile.name,
-            "read": {k: sorted(v) for k, v in out[READ].items() if k != "deny"},
-            "control": {k: sorted(v) for k, v in out[CONTROL].items() if k != "deny"},
-            "scripts": [{"entity_id": s.entity_id, "tier": s.tier.label} for s in profile.scripts],
-            # Counts of entities this profile cannot see, by reason (admin panel only).
-            "hidden": hidden,
-            # role -> label_id, so the panel can link to HA's Entities page filtered by label.
-            "labels": dict(rt.entry.options.get(CONF_LABELS, {})),
-        },
-    )
+FACET_PLACES = 50
+
+
+def _place_matcher(
+    fb: FactsBuilder, area_id: str | None, floor_id: str | None, integration: str | None
+) -> Callable[[str], bool] | None:
+    if not (area_id or floor_id or integration):
+        return None
+    cache: dict[str, bool] = {}
+
+    def match(entity_id: str) -> bool:
+        if entity_id not in cache:
+            f = fb.facts(entity_id)
+            cache[entity_id] = (
+                (not area_id or f.area_id == area_id)
+                and (not floor_id or f.floor_id == floor_id)
+                and (not integration or f.platform == integration)
+            )
+        return cache[entity_id]
+
+    return match
+
+
+def integration_name(hass: HomeAssistant, domain: str) -> str:
+    try:
+        return sanitize_text(async_get_loaded_integration(hass, domain).name, 64)
+    except Exception:  # noqa: BLE001 - not loaded (or removed): fall back to the domain
+        return domain
+
+
+def _place_facets(hass: HomeAssistant, fb: FactsBuilder, rt: Runtime) -> dict[str, list[dict[str, str]]]:
+    """Areas, floors and integrations of entities that appear in the log, for filter menus."""
+    entities = {e for rec in rt.audit.records for e in rec.resolved_entities}
+    areas: dict[str, str] = {}
+    floors: dict[str, str] = {}
+    platforms: set[str] = set()
+    for entity_id in entities:
+        f = fb.facts(entity_id)
+        if f.area_id and (area := fb.areas.async_get_area(f.area_id)):
+            areas[f.area_id] = sanitize_text(area.name, 64)
+        if f.floor_id and (floor := fb.floors.async_get_floor(f.floor_id)):
+            floors[f.floor_id] = sanitize_text(floor.name, 64)
+        if f.platform:
+            platforms.add(f.platform)
+
+    def options(values: dict[str, str]) -> list[dict[str, str]]:
+        return [{"value": k, "label": v} for k, v in sorted(values.items(), key=lambda kv: kv[1].casefold())][
+            :FACET_PLACES
+        ]
+
+    return {
+        "areas": options(areas),
+        "floors": options(floors),
+        "integrations": options({p: integration_name(hass, p) for p in platforms}),
+    }
 
 
 @websocket_api.require_admin

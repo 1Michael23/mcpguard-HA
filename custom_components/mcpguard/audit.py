@@ -8,6 +8,7 @@ act on Home Assistant pass `flush=True` so the record is on disk first.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 import json
@@ -205,8 +206,10 @@ class AuditLog:
         decision: str | None = None,
         tool: str | None = None,
         entity_id: str | None = None,
+        entity_match: Callable[[str], bool] | None = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
+        """Newest first. `entity_match` keeps records that touched at least one matching entity."""
         if limit <= 0:
             return []
         out: list[dict[str, Any]] = []
@@ -222,6 +225,8 @@ class AuditLog:
             if tool and rec.tool != tool:
                 continue
             if entity_id and entity_id not in rec.resolved_entities:
+                continue
+            if entity_match is not None and not any(entity_match(e) for e in rec.resolved_entities):
                 continue
             out.append(asdict(rec))
             if len(out) >= limit:

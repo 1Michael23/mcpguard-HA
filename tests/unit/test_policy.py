@@ -191,6 +191,7 @@ def test_no_ask_tier_profile(policy) -> None:
 def test_no_ask_tier_profile_denies_ask_with_reason() -> None:
     opts = default_policy_options(LABELS)
     opts["profiles"]["no_ask"] = {
+        "read": {"allow": {"labels": ["ai_ask"]}},
         "control": {"ask": {"labels": ["ai_ask"]}},
         "ask_tier": False,
     }
@@ -207,6 +208,29 @@ def test_static_no_ask_turns_ask_into_deny(policy) -> None:
     assert allowed.tier is Tier.ALLOW
     # The default still allows ask for OAuth connections.
     assert ev(policy, CONTROL, e("switch.a", "ai_ask")).tier is Tier.ASK
+
+
+def test_control_requires_read(policy) -> None:
+    """§12.1: a denied read also denies control, so agents cannot act on hidden entities."""
+    opts = default_policy_options(LABELS)
+    opts["profiles"]["write_only"] = {
+        "read": {"allow": {"labels": ["ai_read"]}},
+        "control": {"allow": {"labels": ["ai_control"]}, "ask": {"labels": ["ai_ask"]}},
+    }
+    policy = parse_policy(opts)
+    d = ev(policy, CONTROL, e("light.a", "ai_control"), profile="write_only")
+    assert (d.tier, d.rule) == (Tier.DENY, "read_denied")
+    assert ev(policy, CONTROL, e("light.a", "ai_read", "ai_control"), profile="write_only").tier is Tier.ALLOW
+    assert ev(policy, CONTROL, e("switch.a", "ai_read", "ai_ask"), profile="write_only").tier is Tier.ASK
+    denied = ev(
+        policy,
+        CONTROL,
+        e("light.a", "ai_control"),
+        e("switch.b", "ai_read", "ai_control"),
+        profile="write_only",
+    )
+    assert (denied.tier, denied.rule) == (Tier.DENY, "read_denied")
+    assert denied.entity_tiers == {"light.a": Tier.DENY, "switch.b": Tier.ALLOW}
 
 
 def test_selectors_area_floor_domain_entity() -> None:
