@@ -31,6 +31,7 @@
               haPy.pytest
               haPy.pytest-asyncio
               haPy.pytest-homeassistant-custom-component
+              haPy.hypothesis
             ];
           ignoreCollisions = true;
         };
