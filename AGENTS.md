@@ -187,7 +187,8 @@ before running a real-instance test of `mcpguard`.
   before lower-casing (B9, §11.2). Apply both to every new tool argument.
 - `access.py` holds mode/unlock logic; `select.py` the mode entity (fixed ID
   `select.mcpguard_mode`, like the switch). Unlocks live in memory (`Runtime.unlocked`), so a
-  reload or restart re-locks. New installs start Locked, but the `guard` test fixture sets Open;
+  restart or plain reload re-locks; only `policy/save` carries them over (`access.stash_unlocks`
+  before the reload, `restore_unlocks` after the platforms set up, 30 s TTL). New installs start Locked, but the `guard` test fixture sets Open;
   tests of locking set the mode explicitly. Own entities call `entity.protect_own_entity`
   (AI never label, not exposed to voice assistants).
 - The panel renders `ha-menu-button` when `narrow`; keep it, as HA hides the

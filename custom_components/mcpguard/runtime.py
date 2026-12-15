@@ -157,7 +157,7 @@ class Runtime:
     idempotency: IdempotencyCache = field(default_factory=IdempotencyCache)
     _last_notice: dict[str, float] = field(default_factory=dict)
     enabled_listeners: list[Callable[[], None]] = field(default_factory=list)
-    # §10.8 access mode and per-connection unlocks, in memory: a restart or reload re-locks.
+    # §10.8 access mode and per-connection unlocks, in memory: a restart re-locks (a policy save keeps them).
     mode: str = MODE_LOCKED
     mode_listeners: list[Callable[[], None]] = field(default_factory=list)
     unlocked: dict[str, float] = field(default_factory=dict)  # connection id -> monotonic expiry

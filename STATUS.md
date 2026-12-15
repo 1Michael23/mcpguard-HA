@@ -29,7 +29,7 @@ The specification is `mcpguard-ha-plan.md`; milestone definitions live in its §
 - Panel (Connections, Activity, Profiles, Entities, Config): Lit + Vite bundle, native HA components and theme, live updates.
 - Six repairs, kill switch plus three sensors on one "MCP Guard" service device, redacted diagnostics.
 - Bypass cases covered: B1–B3, B9, B14, B16, B17, B20–B25, B27–B29 (black-box, `tests/bypass/`).
-- 319 tests on HA 2026.12.2; ruff, ruff format, mypy and `mypy --strict` clean; panel `tsc` and Vite build clean.
+- 321 tests on HA 2026.12.2; ruff, ruff format, mypy and `mypy --strict` clean; panel `tsc` and Vite build clean.
 
 ### Review 2026-12-15 (local end-to-end run)
 
@@ -109,9 +109,9 @@ Remaining:
   - Size: 6,485 raw lines of Python.
 - **M3.5 Access modes (code complete 2026-12-16, owner request after unrequested 4:45 am agent calls):** `select.mcpguard_mode` (Open / Locked default / Quiet), the `AI anytime` label, per-connection unlock prompts ("Unlock 2h / Not now", 30-minute cooldown, never for static tokens), quiet hours as mode triggers, admin-only Open, a uniform `locked` notice on every locked answer (no existence or prompt oracle), panel mode strip, connection chips and Unlock/Lock, Anytime column/filter/bulk action, Activity "Allow anytime". Plan §10.8 (new), §9.1, §9.12, §10.2, §10.5 (I7, I9, I10), §10.6, §13.8, §14.3–§14.5. B31–B37 written first, then passing; `tests/integration/test_modes.py`. Verified on a scratch HA with screenshots (desktop and phone, dark).
   - Also fixed: MCP Guard's own entities were exposed to Assist/Alexa/Google by default; opening Profiles, Entities or Config directly by URL left the editor loading forever.
-  - Unlocks are in memory: a restart or policy save re-locks every connection (safe direction, documented).
+  - Unlocks are in memory: a restart re-locks every connection (safe direction). A policy save carries them across its reload with their original end times (owner decision 2026-12-16: always keep, no checkbox; the save bar lists them with Lock all).
   - **Real-instance check (ask first, at the next burst):** after upgrading, existing installs start Locked. Create a Goodnight scene that sets Quiet; confirm a claude.ai call is denied silently in Quiet and that a daytime call in Locked prompts once and the tap unlocks.
-  - Size: 6,940 raw lines of Python (+455). Decision 1 is overdue.
+  - Size: 6,990 raw lines of Python (+505). Decision 1 is overdue.
 - **M4 Ask tier:** proposals, Pending tab (`/mcpguard/proposal/<id>`), quiet hours, batching, lifecycle notifications, B18, fatigue budget (R4).
 - **M5 Scripts and safety:** `run_script`, I7, B11, B12 and B26, options flow scripts allowlist, client mapping, policy import/export, external alert guidance. (Repairs and diagnostics already shipped in M1.)
 - **M6 Optional:** unchanged (plan §21).

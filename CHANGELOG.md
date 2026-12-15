@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format follows
   filter and bulk action, "Allow anytime" on blocked Activity records, and "Unlock for (hours)".
 - Admin WebSocket commands `connections/unlock` and `connections/lock`; `labels/apply` takes
   `anytime`.
+- Saving the policy keeps unlocked connections unlocked until their original end time (a restart
+  still re-locks). The save bar lists them with **Lock all**.
 
 ### Fixed (review)
 

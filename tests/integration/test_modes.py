@@ -16,6 +16,7 @@ from homeassistant.helpers import entity_registry as er, label_registry as lr
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
+from custom_components.mcpguard import access
 from custom_components.mcpguard.const import CONF_APPROVALS, CONF_LABELS, DOMAIN, LABEL_ANYTIME, TEXT
 
 from ..conftest import Phone, call, connect, tap
@@ -289,3 +290,77 @@ async def test_own_entities_are_hidden_from_voice_assistants(hass: HomeAssistant
     for entity_id in (MODE, "switch.mcpguard_enabled"):
         for assistant in ("conversation", "cloud.alexa", "cloud.google_assistant"):
             assert async_should_expose(hass, assistant, entity_id) is False, (entity_id, assistant)
+
+
+async def _static(ws: Any, name: str) -> dict[str, Any]:
+    created = await _ws(ws, {"type": f"{DOMAIN}/tokens/create_static", "name": name, "profile": "log_agent"})
+    return dict(created["result"])
+
+
+async def _save(hass: HomeAssistant, ws: Any, per_call: int) -> None:
+    policy = (await _ws(ws, {"type": f"{DOMAIN}/policy/get"}))["result"]["policy"]
+    policy["limits"] = {**policy.get("limits", {}), "entities_per_call": per_call}
+    saved = await _ws(ws, {"type": f"{DOMAIN}/policy/save", "policy": policy})
+    assert saved["success"] is True and saved["result"]["saved"] is True
+    await hass.async_block_till_done()
+
+
+async def test_a_policy_save_keeps_unlocks_with_their_end_times(
+    hass: HomeAssistant, guard: MockConfigEntry, client: Any, hass_ws_client: Any
+) -> None:
+    _entity(hass, "sensor.tank", "3", {"ai_read"})
+    ws = await hass_ws_client(hass)
+    kept, gone, cooled = await _static(ws, "Kept"), await _static(ws, "Gone"), await _static(ws, "Cooled")
+    await _mode(hass, "locked")
+    old = _rt(hass)
+    for conn in (kept, gone):
+        await _ws(ws, {"type": f"{DOMAIN}/connections/unlock", "connection_id": conn["connection_id"], "hours": 1})
+    end = old.unlocked[kept["connection_id"]]
+    old.unlock_cooldown[cooled["connection_id"]] = end
+    await _ws(ws, {"type": f"{DOMAIN}/connections/revoke", "connection_id": gone["connection_id"]})
+
+    await _save(hass, ws, 7)
+    rt = _rt(hass)
+    assert rt is not old and rt.policy.limits.entities_per_call == 7
+    assert rt.unlocked == {kept["connection_id"]: end}  # same end: no window grows; revoked dropped
+    assert rt.unlock_cooldown == {cooled["connection_id"]: end}
+    (rec,) = [r for r in rt.audit.records if r.event == "unlocks_kept"]
+    assert rec.detail == {"via": "policy_save", "connection_ids": [kept["connection_id"]]}
+    got = await call(client, kept["token"], "get_state", {"entity_ids": ["sensor.tank"]})
+    assert got["structuredContent"]["states"] and "locked" not in got["structuredContent"]
+
+
+async def test_only_a_fresh_policy_save_carries_unlocks(
+    hass: HomeAssistant, guard: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    ws = await hass_ws_client(hass)
+    conn = await _static(ws, "Bot")
+    cid = conn["connection_id"]
+    await _mode(hass, "locked")
+    await _ws(ws, {"type": f"{DOMAIN}/connections/unlock", "connection_id": cid})
+
+    # An unchanged save starts no reload and leaves nothing for a later one.
+    policy = (await _ws(ws, {"type": f"{DOMAIN}/policy/get"}))["result"]["policy"]
+    await _ws(ws, {"type": f"{DOMAIN}/policy/save", "policy": policy})
+    assert access.KEPT_UNLOCKS not in hass.data and cid in _rt(hass).unlocked
+
+    # Any other reload (integrations page, options flow) re-locks.
+    await hass.config_entries.async_reload(guard.entry_id)
+    await hass.async_block_till_done()
+    assert _rt(hass).unlocked == {}
+
+    # A stash too old to belong to this reload is ignored.
+    await _ws(ws, {"type": f"{DOMAIN}/connections/unlock", "connection_id": cid})
+    access.stash_unlocks(_rt(hass))
+    hass.data[access.KEPT_UNLOCKS]["at"] -= access.KEPT_TTL + 1
+    await hass.config_entries.async_reload(guard.entry_id)
+    await hass.async_block_till_done()
+    assert _rt(hass).unlocked == {} and access.KEPT_UNLOCKS not in hass.data
+
+    # Quiet when the save's reload finishes: nothing comes back.
+    await _ws(ws, {"type": f"{DOMAIN}/connections/unlock", "connection_id": cid})
+    access.stash_unlocks(_rt(hass))
+    await _mode(hass, "quiet")
+    await hass.config_entries.async_reload(guard.entry_id)
+    await hass.async_block_till_done()
+    assert _rt(hass).mode == "quiet" and _rt(hass).unlocked == {}

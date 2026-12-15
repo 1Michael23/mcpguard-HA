@@ -3,7 +3,8 @@
 The mode lives in `select.mcpguard_mode` so scenes, automations and the owner set it the Home
 Assistant way. Open: profiles apply as written. Locked (default): a connection reaches only
 `AI anytime` entities until an approver unlocks it for `approvals.unlock_hours`. Quiet: every
-connection is locked and nothing is sent to phones. Unlocks are in memory: a restart re-locks.
+connection is locked and nothing is sent to phones. Unlocks are in memory: a restart re-locks,
+and a policy save carries them across its reload (`stash_unlocks` / `restore_unlocks`).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import TYPE_CHECKING
 from homeassistant.core import callback
 
 from .approvals.broker import APPROVED, Prompt
-from .const import MODE_LOCKED, MODE_OPEN, MODE_QUIET, MODES, UNLOCK_COOLDOWN
+from .const import DOMAIN, MODE_LOCKED, MODE_OPEN, MODE_QUIET, MODES, UNLOCK_COOLDOWN
 from .readfilter import sanitize_text
 
 if TYPE_CHECKING:
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
     from .store import Connection
 
 _LOGGER = logging.getLogger(__name__)
+
+KEPT_UNLOCKS = f"{DOMAIN}_kept_unlocks"
+KEPT_TTL = 30  # s: only the reload a save starts may pick the stash up
 
 
 def is_locked(rt: Runtime, conn: Connection) -> bool:
@@ -150,6 +154,47 @@ async def _send_prompt(rt: Runtime, conn: Connection, tool: str) -> None:
 
 
 @callback
+@callback
+def stash_unlocks(rt: Runtime) -> None:
+    """Keep open unlock windows and cooldowns for the reload a policy save is about to start.
+
+    An unlock only gets a connection past the lock; the saved policy still decides what it can
+    do, so keeping it loosens nothing. End times are kept exactly, so no window grows.
+    """
+    now = time.monotonic()
+    unlocked = {cid: end for cid, end in rt.unlocked.items() if end > now}
+    cooldown = {cid: end for cid, end in rt.unlock_cooldown.items() if end > now}
+    if unlocked or cooldown:
+        rt.hass.data[KEPT_UNLOCKS] = {"at": now, "unlocked": unlocked, "cooldown": cooldown}
+
+
+@callback
+def drop_stash(rt: Runtime) -> None:
+    rt.hass.data.pop(KEPT_UNLOCKS, None)
+
+
+@callback
+def restore_unlocks(rt: Runtime) -> None:
+    """Re-apply a fresh stash after setup (and after the mode select restored the mode)."""
+    kept = rt.hass.data.pop(KEPT_UNLOCKS, None)
+    now = time.monotonic()
+    if not kept or now - kept["at"] > KEPT_TTL or rt.mode == MODE_QUIET:
+        return
+
+    def live(windows: dict[str, float]) -> dict[str, float]:
+        return {
+            cid: end
+            for cid, end in windows.items()
+            if end > now and (conn := rt.store.connections.get(cid)) is not None and not conn.revoked
+        }
+
+    rt.unlock_cooldown.update(live(kept["cooldown"]))
+    if unlocked := live(kept["unlocked"]):
+        rt.unlocked.update(unlocked)
+        rt.audit.event("unlocks_kept", detail={"via": "policy_save", "connection_ids": sorted(unlocked)})
+        _changed(rt)
+
+
 def _changed(rt: Runtime) -> None:
     for listener in list(rt.mode_listeners):
         listener()

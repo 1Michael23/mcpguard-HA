@@ -196,6 +196,7 @@ export class McpGuardAccess extends LitElement {
     _check: { state: true },
     _checking: { state: true },
     _saving: { state: true },
+    _unlocked: { state: true },
     _message: { state: true },
     _error: { state: true },
     _profile: { state: true },
@@ -221,6 +222,8 @@ export class McpGuardAccess extends LitElement {
   declare _check: CheckResult | undefined;
   declare _checking: boolean;
   declare _saving: boolean;
+  /** Unlocked connections, shown in the save bar because a save keeps them unlocked (§10.8). */
+  declare _unlocked: { id: string; name: string; until: number }[];
   declare _message: string;
   declare _error: string;
   declare _profile: string;
@@ -247,6 +250,7 @@ export class McpGuardAccess extends LitElement {
     this.view = "profiles";
     this._checking = false;
     this._saving = false;
+    this._unlocked = [];
     this._message = "";
     this._error = "";
     this._profile = "";
@@ -282,6 +286,31 @@ export class McpGuardAccess extends LitElement {
     } catch (error) {
       this._error = errorMessage(error);
     }
+    await this._loadUnlocked();
+  }
+
+  private async _loadUnlocked(): Promise<void> {
+    if (!this.hass) return;
+    try {
+      const result = await this.hass.callWS<{
+        connections: { id: string; client_name: string; unlocked_until: number | null }[];
+      }>({ type: "mcpguard/connections/list" });
+      this._unlocked = result.connections
+        .filter((c) => c.unlocked_until !== null)
+        .map((c) => ({ id: c.id, name: c.client_name, until: c.unlocked_until! }));
+    } catch {
+      this._unlocked = [];
+    }
+  }
+
+  private async _lockAll(): Promise<void> {
+    if (!this.hass) return;
+    try {
+      await this.hass.callWS({ type: "mcpguard/connections/lock" });
+    } catch (error) {
+      this._error = errorMessage(error);
+    }
+    await this._loadUnlocked();
   }
 
   // Set once the first load has started. The panel's own first load can run before this element
@@ -309,6 +338,7 @@ export class McpGuardAccess extends LitElement {
 
   private _edit(change: (draft: PolicyDoc) => void): void {
     if (!this._draft) return;
+    if (!this._dirty && !this._yamlDirty) void this._loadUnlocked(); // the save bar is about to appear
     const next = clone(this._draft);
     change(next);
     this._draft = next;
@@ -644,6 +674,9 @@ export class McpGuardAccess extends LitElement {
     const dirty = this._dirty || this._yamlDirty;
     if (!dirty) return nothing;
     const invalid = this._check !== undefined && !this._check.valid;
+    const now = Date.now() / 1000;
+    const unlocked = this._unlocked.filter((c) => c.until > now);
+    const time = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     return html`
       <div class="save-bar" role="region" aria-label="Unsaved changes">
         <ha-icon icon="mdi:pencil-circle-outline"></ha-icon>
@@ -658,6 +691,20 @@ export class McpGuardAccess extends LitElement {
                   ? "Edited as YAML."
                   : "Agents keep the old policy until you save. Saving reloads MCP Guard; pending connection requests are cleared."}
           </span>
+          ${unlocked.length
+            ? html`<span class="secondary">
+                ${unlocked.map((c) => `${c.name} until ${time(c.until)}`).join(", ")}
+                ${unlocked.length === 1 ? "stays" : "stay"} unlocked under the new policy.
+                <a
+                  href="#"
+                  @click=${(event: Event) => {
+                    event.preventDefault();
+                    void this._lockAll();
+                  }}
+                  >Lock all</a
+                >
+              </span>`
+            : nothing}
         </div>
         <ha-button appearance="plain" ?disabled=${this._saving} @click=${this._discard}>Discard</ha-button>
         <ha-button appearance="accent" ?disabled=${this._saving || invalid || this._checking} @click=${() => void this._save()}>

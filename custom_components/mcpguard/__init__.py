@@ -145,6 +145,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> 
         entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _on_started))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    access.restore_unlocks(rt)  # after the select restored the mode
     await panel.async_register_panel(hass)
     return True
 

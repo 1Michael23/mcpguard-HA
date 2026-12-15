@@ -35,10 +35,10 @@ const Le = (n) => new Se(typeof n == "string" ? n : n + "", void 0, ee), te = (n
   for (const i of e.cssRules) t += i.cssText;
   return Le(t);
 })(n) : n;
-const { is: Fe, defineProperty: Oe, getOwnPropertyDescriptor: ze, getOwnPropertyNames: De, getOwnPropertySymbols: Me, getPrototypeOf: Ie } = Object, G = globalThis, le = G.trustedTypes, Ue = le ? le.emptyScript : "", qe = G.reactiveElementPolyfillSupport, F = (n, e) => n, Q = { toAttribute(n, e) {
+const { is: Fe, defineProperty: Oe, getOwnPropertyDescriptor: ze, getOwnPropertyNames: De, getOwnPropertySymbols: Me, getPrototypeOf: Ue } = Object, G = globalThis, le = G.trustedTypes, Ie = le ? le.emptyScript : "", qe = G.reactiveElementPolyfillSupport, F = (n, e) => n, Q = { toAttribute(n, e) {
   switch (e) {
     case Boolean:
-      n = n ? Ue : null;
+      n = n ? Ie : null;
       break;
     case Object:
     case Array:
@@ -94,7 +94,7 @@ let C = class extends HTMLElement {
   }
   static _$Ei() {
     if (this.hasOwnProperty(F("elementProperties"))) return;
-    const e = Ie(this);
+    const e = Ue(this);
     e.finalize(), e.l !== void 0 && (this.l = [...e.l]), this.elementProperties = new Map(e.elementProperties);
   }
   static finalize() {
@@ -511,7 +511,7 @@ const et = {
 function m(n) {
   return et[n] ?? k(n);
 }
-function g(n) {
+function v(n) {
   if (typeof n == "string") return n;
   if (n !== null && typeof n == "object") {
     const e = n.message;
@@ -705,7 +705,7 @@ function N(n, e, t = []) {
 }
 class dt extends P {
   constructor() {
-    super(), this._checkSeq = 0, this._entitiesSeq = 0, this._started = !1, this.narrow = !1, this.view = "profiles", this._checking = !1, this._saving = !1, this._message = "", this._error = "", this._profile = "", this._entitiesLoading = !1, this._yaml = "", this._yamlDirty = !1, this._pickerKind = "labels", this._pickerSearch = "", this._pickerSelected = /* @__PURE__ */ new Set(), this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "", anytime: "" }, this._selected = [], this._bulkBusy = !1;
+    super(), this._checkSeq = 0, this._entitiesSeq = 0, this._started = !1, this.narrow = !1, this.view = "profiles", this._checking = !1, this._saving = !1, this._unlocked = [], this._message = "", this._error = "", this._profile = "", this._entitiesLoading = !1, this._yaml = "", this._yamlDirty = !1, this._pickerKind = "labels", this._pickerSearch = "", this._pickerSelected = /* @__PURE__ */ new Set(), this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "", anytime: "" }, this._selected = [], this._bulkBusy = !1;
   }
   static {
     this.properties = {
@@ -717,6 +717,7 @@ class dt extends P {
       _check: { state: !0 },
       _checking: { state: !0 },
       _saving: { state: !0 },
+      _unlocked: { state: !0 },
       _message: { state: !0 },
       _error: { state: !0 },
       _profile: { state: !0 },
@@ -736,7 +737,7 @@ class dt extends P {
   }
   /** Called by the panel when the integration reloads or the user refreshes. */
   async reload() {
-    if (this.hass)
+    if (this.hass) {
       try {
         const e = await this.hass.callWS({ type: "mcpguard/policy/get" }), t = this._draft !== void 0 && this._dirty;
         if (this._data = e, t || (this._draft = x(e.policy), this._check = void 0, this._yamlDirty || (this._yaml = e.yaml)), !this._profile || !this._draft?.profiles[this._profile]) {
@@ -745,8 +746,29 @@ class dt extends P {
         }
         this._entities = void 0, this.view === "entities" && this._loadEntities();
       } catch (e) {
-        this._error = g(e);
+        this._error = v(e);
       }
+      await this._loadUnlocked();
+    }
+  }
+  async _loadUnlocked() {
+    if (this.hass)
+      try {
+        const e = await this.hass.callWS({ type: "mcpguard/connections/list" });
+        this._unlocked = e.connections.filter((t) => t.unlocked_until !== null).map((t) => ({ id: t.id, name: t.client_name, until: t.unlocked_until }));
+      } catch {
+        this._unlocked = [];
+      }
+  }
+  async _lockAll() {
+    if (this.hass) {
+      try {
+        await this.hass.callWS({ type: "mcpguard/connections/lock" });
+      } catch (e) {
+        this._error = v(e);
+      }
+      await this._loadUnlocked();
+    }
   }
   updated(e) {
     !this._started && this.hass && this._data === void 0 && (this._started = !0, this.reload()), e.has("view") && (e.get("view") === "config" && this.view !== "config" && this._yamlDirty && this._applyYaml(), this.view === "config" && !this._yamlDirty && this._syncYaml(), this.view === "entities" && this._loadEntities());
@@ -757,6 +779,7 @@ class dt extends P {
   // ---- draft editing ---------------------------------------------------------------------
   _edit(e) {
     if (!this._draft) return;
+    !this._dirty && !this._yamlDirty && this._loadUnlocked();
     const t = x(this._draft);
     e(t), this._draft = t, this._yamlDirty = !1, this._message = "", this._scheduleCheck();
   }
@@ -783,7 +806,7 @@ class dt extends P {
       });
       e === this._checkSeq && (this._check = t);
     } catch (t) {
-      e === this._checkSeq && (this._check = { valid: !1, errors: [g(t)] });
+      e === this._checkSeq && (this._check = { valid: !1, errors: [v(t)] });
     } finally {
       e === this._checkSeq && (this._checking = !1);
     }
@@ -830,7 +853,7 @@ class dt extends P {
         this.reload();
       }, 1200);
     } catch (t) {
-      this._error = g(t);
+      this._error = v(t);
     } finally {
       this._saving = !1;
     }
@@ -864,7 +887,7 @@ class dt extends P {
       });
       return this._check = e, e.valid && e.policy ? (this._draft = x(e.policy), this._yamlDirty = !1, this._draft.profiles[this._profile] || (this._profile = Object.keys(this._draft.profiles)[0] ?? ""), !0) : !1;
     } catch (e) {
-      return this._check = { valid: !1, errors: [g(e)] }, !1;
+      return this._check = { valid: !1, errors: [v(e)] }, !1;
     } finally {
       this._checking = !1;
     }
@@ -885,7 +908,7 @@ class dt extends P {
       this._dirty && (i.policy = this._draft);
       const s = await this.hass.callWS(i);
       if (t !== this._entitiesSeq) return;
-      const a = (b) => s.columns.indexOf(b), [r, d, o, h, p, u, f, y, _, v] = [
+      const a = (b) => s.columns.indexOf(b), [r, d, o, h, p, u, f, y, _, g] = [
         "entity_id",
         "name",
         "area",
@@ -897,28 +920,28 @@ class dt extends P {
         "ai",
         "anytime"
       ].map(a), $ = s.rows.map((b) => {
-        const J = String(b[r]), V = b[o] ?? null, re = V ? s.areas[V] : void 0, I = re?.[1] ?? null, U = b[h] ?? null;
+        const J = String(b[r]), V = b[o] ?? null, re = V ? s.areas[V] : void 0, U = re?.[1] ?? null, I = b[h] ?? null;
         return {
           entity_id: J,
           name: String(b[d] ?? J),
           domain: J.split(".")[0] ?? "",
           area_id: V,
           area: re?.[0] ?? "",
-          floor_id: I,
-          floor: I ? s.floors[I] ?? I : "",
-          platform: U,
-          integration: U ? s.integrations[U] ?? U : "",
+          floor_id: U,
+          floor: U ? s.floors[U] ?? U : "",
+          platform: I,
+          integration: I ? s.integrations[I] ?? I : "",
           read: String(b[p]),
           read_rule: b[u] ?? null,
           control: String(b[f]),
           control_rule: b[y] ?? null,
           ai: b[_] ?? [],
-          anytime: v >= 0 && b[v] === !0
+          anytime: g >= 0 && b[g] === !0
         };
       });
       this._entities = { key: e, rows: $, hidden: s.hidden };
     } catch (i) {
-      t === this._entitiesSeq && (this._error = g(i));
+      t === this._entitiesSeq && (this._error = v(i));
     } finally {
       t === this._entitiesSeq && (this._entitiesLoading = !1);
     }
@@ -938,7 +961,7 @@ class dt extends P {
         }), s = t === void 0 ? `${e ? "labelled " : "have "}${e ? j[e] : "no AI label"}` : t ? "usable while locked (AI anytime)" : "no longer AI anytime";
         this._message = `${i.changed} ${i.changed === 1 ? "entity" : "entities"} now ${s}.` + (i.skipped ? ` ${i.skipped} skipped (no registry entry).` : "") + " Labels apply to every profile.", this._selected = [], this.shadowRoot?.querySelector("ha-data-table")?.clearSelection?.(), this._entities = void 0, await this.reload();
       } catch (i) {
-        this._error = g(i);
+        this._error = v(i);
       } finally {
         this._bulkBusy = !1;
       }
@@ -984,7 +1007,7 @@ class dt extends P {
   }
   _renderSaveBar() {
     if (!(this._dirty || this._yamlDirty)) return c;
-    const t = this._check !== void 0 && !this._check.valid;
+    const t = this._check !== void 0 && !this._check.valid, i = Date.now() / 1e3, s = this._unlocked.filter((r) => r.until > i), a = (r) => new Date(r * 1e3).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     return l`
       <div class="save-bar" role="region" aria-label="Unsaved changes">
         <ha-icon icon="mdi:pencil-circle-outline"></ha-icon>
@@ -993,6 +1016,17 @@ class dt extends P {
           <span class="secondary">
             ${this._checking ? "Checking…" : t ? "Fix the problems above before saving." : this._yamlDirty ? "Edited as YAML." : "Agents keep the old policy until you save. Saving reloads MCP Guard; pending connection requests are cleared."}
           </span>
+          ${s.length ? l`<span class="secondary">
+                ${s.map((r) => `${r.name} until ${a(r.until)}`).join(", ")}
+                ${s.length === 1 ? "stays" : "stay"} unlocked under the new policy.
+                <a
+                  href="#"
+                  @click=${(r) => {
+      r.preventDefault(), this._lockAll();
+    }}
+                  >Lock all</a
+                >
+              </span>` : c}
         </div>
         <ha-button appearance="plain" ?disabled=${this._saving} @click=${this._discard}>Discard</ha-button>
         <ha-button appearance="accent" ?disabled=${this._saving || t || this._checking} @click=${() => {
@@ -1120,9 +1154,9 @@ class dt extends P {
               .value=${i.inherit ?? "_none"}
               @selected=${(_) => {
       _.stopPropagation();
-      const v = _.detail.value;
-      typeof v != "string" || v === (i.inherit ?? "_none") || this._editProfile(($) => {
-        v !== "_none" ? $.inherit = v : delete $.inherit;
+      const g = _.detail.value;
+      typeof g != "string" || g === (i.inherit ?? "_none") || this._editProfile(($) => {
+        g !== "_none" ? $.inherit = g : delete $.inherit;
       });
     }}
             ></ha-select>
@@ -1137,9 +1171,9 @@ class dt extends P {
               .checked=${f}
               .disabled=${r && !f}
               @change=${(_) => {
-      const v = _.target.checked;
+      const g = _.target.checked;
       this._editProfile(($) => {
-        $.ask_tier = v;
+        $.ask_tier = g;
       });
     }}
             ></ha-switch>
@@ -1159,9 +1193,9 @@ class dt extends P {
                     title=${_.available ? "" : "Not in this version of MCP Guard yet"}
                     @click=${() => {
         if (!_.available) return;
-        const v = new Set(u);
-        v.has(_.name) ? v.delete(_.name) : v.add(_.name), this._editProfile(($) => {
-          $.tools = [...v].sort();
+        const g = new Set(u);
+        g.has(_.name) ? g.delete(_.name) : g.add(_.name), this._editProfile(($) => {
+          $.tools = [...g].sort();
         });
       }}
                   ></ha-filter-chip>
@@ -1238,7 +1272,7 @@ class dt extends P {
     `;
   }
   _renderGlobal() {
-    const e = this._draft, t = e.limits ?? {}, i = e.approvals ?? {}, s = i.quiet_hours ?? null, a = (h) => h === "" ? void 0 : Number(h), r = (h, p, u, f, y, _, v) => l`
+    const e = this._draft, t = e.limits ?? {}, i = e.approvals ?? {}, s = i.quiet_hours ?? null, a = (h) => h === "" ? void 0 : Number(h), r = (h, p, u, f, y, _, g) => l`
       <ha-input
         type="number"
         .label=${h}
@@ -1246,7 +1280,7 @@ class dt extends P {
         .max=${String(_)}
         .placeholder=${String(f)}
         .value=${u === void 0 ? "" : String(u)}
-        @change=${($) => v(a($.target.value ?? ""))}
+        @change=${($) => g(a($.target.value ?? ""))}
         data-key=${p}
       ></ha-input>
     `, d = (h) => (p) => this._edit((u) => {
@@ -2426,7 +2460,7 @@ class ut extends P {
           if (i !== this._seq) return;
           this._profiles = d.profiles, this._clients = d.clients, this._ensureCreateProfile();
         } catch (d) {
-          r = g(d);
+          r = v(d);
         }
         if (i !== this._seq) return;
         this._loadError = r;
@@ -2445,7 +2479,7 @@ class ut extends P {
         this._loadError = "";
       }
     } catch (s) {
-      i === this._seq && (this._loadError = g(s));
+      i === this._seq && (this._loadError = v(s));
     } finally {
       i === this._seq && (this._loading = !1);
     }
@@ -2475,7 +2509,7 @@ class ut extends P {
       try {
         await this.hass.callService("select", "select_option", { entity_id: t, option: e });
       } catch (i) {
-        this._actionError = g(i);
+        this._actionError = v(i);
       } finally {
         this._toggling = !1, this._loadStatus(this._seq), this._load(!1);
       }
@@ -2490,7 +2524,7 @@ class ut extends P {
           ...e ? { connection_id: e.id } : {}
         });
       } catch (i) {
-        this._actionError = g(i);
+        this._actionError = v(i);
       } finally {
         this._busy = "", await this._load(!1);
       }
@@ -2502,7 +2536,7 @@ class ut extends P {
       try {
         await this.hass.callWS({ type: "mcpguard/labels/apply", entity_ids: e, anytime: !0 });
       } catch (t) {
-        this._actionError = g(t);
+        this._actionError = v(t);
       } finally {
         this._busy = "", await this._load(!1);
       }
@@ -2515,7 +2549,7 @@ class ut extends P {
       try {
         await this.hass.callService("switch", e ? "turn_on" : "turn_off", { entity_id: t });
       } catch (i) {
-        this._actionError = g(i);
+        this._actionError = v(i);
       } finally {
         this._toggling = !1, this._loadStatus(this._seq);
       }
@@ -2544,7 +2578,7 @@ class ut extends P {
           decision: t
         });
       } catch (i) {
-        this._actionError = g(i);
+        this._actionError = v(i);
       } finally {
         this._busy = "", await this._load(!1);
       }
@@ -2562,7 +2596,7 @@ class ut extends P {
           profile: i
         });
       } catch (s) {
-        this._actionError = g(s);
+        this._actionError = v(s);
       } finally {
         this._busy = "", await this._load(!1);
       }
@@ -2581,7 +2615,7 @@ class ut extends P {
       try {
         await this.hass.callWS({ type: "mcpguard/connections/revoke", connection_id: e.id }), this._closeRevoke();
       } catch (t) {
-        this._revokeError = g(t);
+        this._revokeError = v(t);
       } finally {
         this._busy = "", await this._load(!1);
       }
@@ -2613,7 +2647,7 @@ class ut extends P {
       });
       this._createdToken = t.token, this._copied = !1, await this._load(!1);
     } catch (t) {
-      this._createError = g(t);
+      this._createError = v(t);
     } finally {
       this._creating = !1;
     }

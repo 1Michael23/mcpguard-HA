@@ -19,6 +19,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er, label_registry as lr
 
+from . import access
 from .audit import AuditRecord
 from .const import (
     CONF_APPROVALS,
@@ -286,8 +287,11 @@ async def ws_policy_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
         connection.send_error(msg["id"], "audit_unavailable", "audit storage is unavailable")
         return
     rt.audit.finish(rec)
-    # Saving options reloads the entry, which rebuilds the policy from them.
-    hass.config_entries.async_update_entry(rt.entry, options=options)
+    # Saving options reloads the entry, which rebuilds the policy from them. Unlocks cross that
+    # reload (§10.8); an unchanged save starts no reload, so nothing is left behind for a later one.
+    access.stash_unlocks(rt)
+    if not hass.config_entries.async_update_entry(rt.entry, options=options):
+        access.drop_stash(rt)
     connection.send_result(msg["id"], {**result, "saved": True})
 
 
