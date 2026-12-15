@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -11,12 +12,15 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.mcpguard.const import (
     AUTHORIZE,
+    AUTHORIZE_JS,
+    AUTHORIZE_STATUS,
     CLAUDE_CALLBACK,
     CLAUDE_CHAT_CIMD,
     DOMAIN,
     REVOKE,
     TOKEN,
 )
+from custom_components.mcpguard.http.oauth import fetch_cimd
 from custom_components.mcpguard.runtime import RateLimiter
 
 from ..conftest import RESOURCE, VERIFIER, Phone, challenge, connect
@@ -282,3 +286,116 @@ async def test_authorize_cimd_failure_is_invalid_client(hass: HomeAssistant, cli
     assert phone.sent == []
     assert hass.data[DOMAIN].requests == {}
     assert not any(r.event == "connection_requested" for r in hass.data[DOMAIN].audit.records)
+
+
+async def test_authorize_challenge_charset_rejected(hass: HomeAssistant, client: Any, phone: Phone) -> None:
+    resp = await client.get(AUTHORIZE, params=_authorize_params(code_challenge="\u00e4" * 43))
+    assert resp.status == 400
+    assert (await resp.json())["error"] == "invalid_request"
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert phone.sent == []
+    assert hass.data[DOMAIN].requests == {}
+
+
+async def test_authorize_ip_rate_limit(hass: HomeAssistant, client: Any, phone: Phone) -> None:
+    rt = hass.data[DOMAIN]
+    rt.limit_authorize_ip = RateLimiter(1, 3600)
+    first = await client.get(AUTHORIZE, params=_authorize_params())
+    assert first.status == 200
+    blocked = await client.get(AUTHORIZE, params=_authorize_params())
+    assert blocked.status == 429
+    assert (await blocked.json())["error"] == "slow_down"
+    assert blocked.headers["Cache-Control"] == "no-store"
+    assert len(phone.sent) == 1
+    assert not any(r.event == "connection_request_rejected" for r in rt.audit.records)
+
+
+async def test_token_endpoint_unknown_client_is_returned_401_no_store(client: Any) -> None:
+    resp = await client.post(
+        TOKEN,
+        data={
+            "grant_type": "authorization_code",
+            "code": "whatever",
+            "client_id": "https://evil.example/cimd",
+            "redirect_uri": CLAUDE_CALLBACK,
+            "code_verifier": VERIFIER,
+        },
+    )
+    assert resp.status == 401
+    assert (await resp.json())["error"] == "invalid_client"
+    assert resp.headers["Cache-Control"] == "no-store"
+
+
+async def test_token_client_rate_limit(hass: HomeAssistant, client: Any, phone: Phone) -> None:
+    tokens = await connect(hass, client, phone)
+    rt = hass.data[DOMAIN]
+    rt.limit_token_client = RateLimiter(1, 60)
+    refresh = tokens["refresh_token"]
+    first = await client.post(
+        TOKEN,
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": CLAUDE_CHAT_CIMD,
+            "resource": RESOURCE,
+        },
+    )
+    assert first.status == 200
+    refresh = (await first.json())["refresh_token"]
+    blocked = await client.post(
+        TOKEN,
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": CLAUDE_CHAT_CIMD,
+            "resource": RESOURCE,
+        },
+    )
+    assert blocked.status == 429
+    assert (await blocked.json())["error"] == "slow_down"
+    assert blocked.headers["Cache-Control"] == "no-store"
+    rt.limit_token_client = RateLimiter(30, 60)
+    retried = await client.post(
+        TOKEN,
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": CLAUDE_CHAT_CIMD,
+            "resource": RESOURCE,
+        },
+    )
+    assert retried.status == 200
+
+
+async def test_fetch_cimd_rejects_bad_url_without_network(hass: HomeAssistant) -> None:
+    rt = SimpleNamespace(hass=hass, cimd_cache={})
+    for url in ("http://claude.ai/oauth/mcp-oauth-client-metadata", "https://user@claude.ai/x", "https://[::1"):
+        assert await fetch_cimd(rt, url) is None  # type: ignore[arg-type]
+    assert rt.cimd_cache == {}
+
+
+async def test_authorize_script_unloaded_404(hass: HomeAssistant, client: Any, guard: Any) -> None:
+    assert (await client.get(AUTHORIZE_JS)).status == 200
+    await hass.config_entries.async_unload(guard.entry_id)
+    resp = await client.get(AUTHORIZE_JS)
+    assert resp.status == 404
+    assert resp.headers["Cache-Control"] == "no-store"
+
+
+async def test_authorize_fails_cleanly_when_broker_stopped(hass: HomeAssistant, client: Any, phone: Phone) -> None:
+    rt = hass.data[DOMAIN]
+    rt.broker.async_stop()
+    resp = await client.get(AUTHORIZE, params=_authorize_params())
+    assert resp.status == 503
+    assert (await resp.json())["error"] == "temporarily_unavailable"
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert rt.requests == {}
+    assert phone.sent == []
+
+
+async def test_wrong_method_on_oauth_views_has_no_store(client: Any) -> None:
+    for method_name, path in (("get", TOKEN), ("post", AUTHORIZE), ("put", AUTHORIZE_STATUS), ("delete", REVOKE)):
+        resp = await getattr(client, method_name)(path)
+        assert resp.status == 405
+        assert resp.headers["Cache-Control"] == "no-store"
+        assert "Allow" in resp.headers

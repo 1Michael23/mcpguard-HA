@@ -129,6 +129,15 @@ class Tool:
         return await self.handler(ctx, args, rec)
 
 
+def _int_range(low: int, high: int) -> Callable[[Any], int]:
+    def validate(value: Any) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise vol.Invalid(f"expected an integer between {low} and {high}")
+        return value
+
+    return validate
+
+
 def _area_name(fb: FactsBuilder, area_id: str | None) -> str | None:
     if not area_id:
         return None
@@ -321,7 +330,17 @@ async def _get_history(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord)
     end = dt_util.utcnow()
     start = end - timedelta(hours=args["hours"])
     raw = await get_instance(hass).async_add_executor_job(
-        lambda: history.get_significant_states(hass, start, end, [eid], None, True, True, False, True)
+        lambda: history.get_significant_states(
+            hass,
+            start,
+            end,
+            [eid],
+            None,
+            include_start_time_state=True,
+            significant_changes_only=True,
+            minimal_response=False,
+            no_attributes=True,
+        )
     )
     points: list[tuple[datetime, str]] = []
     for item in raw.get(eid, []):
@@ -405,7 +424,7 @@ TOOLS: dict[str, Tool] = {
                     vol.Optional("area"): vol.All(str, vol.Length(min=1, max=128)),
                     vol.Optional("query"): vol.All(str, vol.Length(max=64)),
                     vol.Optional("verb", default=READ): vol.In([READ, CONTROL]),
-                    vol.Optional("limit", default=100): vol.All(int, vol.Range(1, 200)),
+                    vol.Optional("limit", default=100): _int_range(1, 200),
                 }
             ),
             handler=_list_entities,
@@ -446,7 +465,7 @@ TOOLS: dict[str, Tool] = {
             validator=vol.Schema(
                 {
                     vol.Required("entity_id"): vol.All(str, vol.Length(max=255)),
-                    vol.Optional("hours", default=6): vol.All(int, vol.Range(1, 24)),
+                    vol.Optional("hours", default=6): _int_range(1, 24),
                 }
             ),
             handler=_get_history,

@@ -28,21 +28,28 @@ STORAGE_KEY = f"{DOMAIN}.audit"
 STORAGE_VERSION = 1
 MAX_RECORDS = 10_000
 MAX_ARG_TEXT = 200
+MAX_ARG_DEPTH = 8
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def redact_args(value: Any) -> Any:
-    """§15.1: free-text fields over 200 characters are truncated and marked."""
+def _redact_args(value: Any, depth: int) -> Any:
+    if depth >= MAX_ARG_DEPTH:
+        return "…[truncated]"
     if isinstance(value, str):
         return value if len(value) <= MAX_ARG_TEXT else value[:MAX_ARG_TEXT] + "…[truncated]"
     if isinstance(value, dict):
-        return {str(k)[:64]: redact_args(v) for k, v in list(value.items())[:50]}
+        return {str(k)[:64]: _redact_args(v, depth + 1) for k, v in list(value.items())[:50]}
     if isinstance(value, list):
-        return [redact_args(v) for v in value[:50]]
+        return [_redact_args(v, depth + 1) for v in value[:50]]
     return value
+
+
+def redact_args(value: Any) -> Any:
+    """§15.1: free-text fields over 200 characters are truncated and marked."""
+    return _redact_args(value, 0)
 
 
 @dataclass
@@ -91,7 +98,12 @@ class AuditLog:
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
-        for raw in data.get("records", [])[-MAX_RECORDS:]:
+        if not isinstance(data, dict):
+            return
+        raw_records = data.get("records", [])
+        if not isinstance(raw_records, list):
+            return
+        for raw in raw_records[-MAX_RECORDS:]:
             try:
                 self.records.append(AuditRecord(**raw))
             except TypeError:
@@ -103,9 +115,20 @@ class AuditLog:
     async def async_flush(self) -> None:
         await self._store.async_save(self._data())
 
+    async def async_remove(self) -> None:
+        self.records.clear()
+        await self._store.async_remove()
+
     @callback
     def _schedule(self) -> None:
         self._store.async_delay_save(self._data, 2)
+
+    @callback
+    def _schedule_safe(self) -> None:
+        try:
+            self._schedule()
+        except Exception:
+            _LOGGER.exception("Could not schedule audit save")
 
     @callback
     def subscribe(self, listener: Any) -> Any:
@@ -138,7 +161,7 @@ class AuditLog:
                 self._emit(rec)
                 raise
         else:
-            self._schedule()
+            self._schedule_safe()
         return rec
 
     @callback
@@ -147,10 +170,7 @@ class AuditLog:
         for key, value in changes.items():
             setattr(rec, key, value)
         self._emit(rec)
-        try:
-            self._schedule()
-        except Exception:
-            _LOGGER.exception("Could not schedule audit save for record %s", rec.id)
+        self._schedule_safe()
 
     @callback
     def event(self, event: str, **fields: Any) -> AuditRecord:
@@ -158,7 +178,7 @@ class AuditLog:
         detail = fields.pop("detail", {})
         rec = AuditRecord(event=event, outcome=fields.pop("outcome", event), detail=redact_args(detail), **fields)
         self.records.append(rec)
-        self._schedule()
+        self._schedule_safe()
         self._emit(rec)
         return rec
 
@@ -172,6 +192,8 @@ class AuditLog:
         entity_id: str | None = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
         out: list[dict[str, Any]] = []
         for rec in reversed(self.records):
             if since and rec.ts < since:

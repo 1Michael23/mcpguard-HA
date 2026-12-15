@@ -39,6 +39,7 @@ SENSITIVE_KEYS = frozenset(
         "token_hash",
         "token_hashes",
         "tokens",
+        "words",
         "access_token",
         "refresh_token",
         "static_token",
@@ -56,7 +57,7 @@ ENTITY_KEYS = frozenset(
     }
 )
 SENSITIVE_PARTS = ("token", "nonce", "secret", "password", "hash")
-TOKEN_VALUE = re.compile(r"^mcpg_[a-z]{2}_[A-Za-z0-9_-]+$")
+TOKEN_VALUE = re.compile(r"mcpg_[a-z]{2}_[A-Za-z0-9_-]+")
 ENTITY_VALUE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
 HEX_HASH = re.compile(r"^[0-9a-fA-F]{64}$")
 
@@ -74,7 +75,7 @@ def _redact(value: Any, *, key: str | None = None) -> Any:
         ):
             return REDACTED
     if isinstance(value, str):
-        if TOKEN_VALUE.fullmatch(value) or ENTITY_VALUE.fullmatch(value) or HEX_HASH.fullmatch(value):
+        if TOKEN_VALUE.search(value) or ENTITY_VALUE.fullmatch(value) or HEX_HASH.fullmatch(value):
             return REDACTED
         return value
     if isinstance(value, Mapping):

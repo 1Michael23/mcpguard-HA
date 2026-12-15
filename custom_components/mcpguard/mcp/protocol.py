@@ -62,9 +62,13 @@ async def handle(rt: Runtime, conn: Connection, msg: Any, source_ip: str | None)
     id_ = msg["id"]
     if not _valid_id(id_):
         return error(None, INVALID_REQUEST, "invalid id")
-    params = msg.get("params") or {}
-    if not isinstance(params, dict):
+    raw_params = msg.get("params")
+    if raw_params is None:
+        params: dict[str, Any] = {}
+    elif not isinstance(raw_params, dict):
         return error(id_, INVALID_PARAMS, "params must be an object")
+    else:
+        params = raw_params
 
     if method == "initialize":
         requested = params.get("protocolVersion")
@@ -97,7 +101,8 @@ async def handle(rt: Runtime, conn: Connection, msg: Any, source_ip: str | None)
 async def call_tool(rt: Runtime, conn: Connection, params: dict[str, Any], source_ip: str | None) -> dict[str, Any]:
     """The §5.3 pipeline for read tools. Policy denials are tool results, not JSON-RPC errors."""
     name = params.get("name")
-    args = params.get("arguments") or {}
+    raw_args = params.get("arguments")
+    args: Any = {} if raw_args is None else raw_args
     profile = rt.profile(conn.profile)
     ctx = ToolContext(rt=rt, conn=conn, profile=profile, source_ip=source_ip)
     try:
@@ -131,6 +136,10 @@ async def call_tool(rt: Runtime, conn: Connection, params: dict[str, Any], sourc
     except ToolError as err:
         ctx.finish(rec, outcome="invalid_arguments")
         return tool_result({"error": str(err)}, f"Invalid arguments: {err}", is_error=True)
+    except Exception:
+        _LOGGER.exception("Validation failed for tool %s", name)
+        ctx.finish(rec, outcome="internal_error")
+        return tool_result({"error": "internal error"}, "Internal error.", is_error=True)
     try:
         out = await tool.run(ctx, clean, rec)
     except ToolError as err:

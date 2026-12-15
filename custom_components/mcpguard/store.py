@@ -87,8 +87,29 @@ class TokenStore:
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
-        self.connections = {c["id"]: Connection(**c) for c in data.get("connections", [])}
-        self.tokens = {h: TokenRecord(**t) for h, t in data.get("tokens", {}).items()}
+        if not isinstance(data, dict):
+            data = {}
+        connections: dict[str, Connection] = {}
+        raw_connections = data.get("connections", [])
+        if isinstance(raw_connections, list):
+            for raw in raw_connections:
+                try:
+                    conn = Connection(**raw)
+                except (TypeError, KeyError):
+                    continue
+                connections[conn.id] = conn
+        tokens: dict[str, TokenRecord] = {}
+        raw_tokens = data.get("tokens", {})
+        if isinstance(raw_tokens, dict):
+            for digest, raw in raw_tokens.items():
+                if not isinstance(digest, str) or not isinstance(raw, dict):
+                    continue
+                try:
+                    tokens[digest] = TokenRecord(**raw)
+                except (TypeError, KeyError):
+                    continue
+        self.connections = connections
+        self.tokens = tokens
         self._prune(time.time())
 
     def _data(self) -> dict[str, Any]:
@@ -100,6 +121,11 @@ class TokenStore:
 
     async def async_save(self) -> None:
         await self._store.async_save(self._data())
+
+    async def async_remove(self) -> None:
+        self.connections.clear()
+        self.tokens.clear()
+        await self._store.async_remove()
 
     @callback
     def schedule_save(self) -> None:

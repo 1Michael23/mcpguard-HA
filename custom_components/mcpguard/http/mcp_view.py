@@ -43,12 +43,27 @@ class McpView(HomeAssistantView):
     requires_auth = False
     cors_allowed = True
 
-    async def get(self, request: web.Request) -> web.Response:
-        # No SSE stream in v1.
+    @staticmethod
+    def _method_not_allowed(request: web.Request) -> web.Response:
+        if runtime_of(request) is None:
+            return _empty(status=404)
         return _empty(status=405, headers={"Allow": "POST"})
 
+    async def get(self, request: web.Request) -> web.Response:
+        # No SSE stream in v1.
+        return self._method_not_allowed(request)
+
     async def delete(self, request: web.Request) -> web.Response:
-        return _empty(status=405, headers={"Allow": "POST"})
+        return self._method_not_allowed(request)
+
+    async def put(self, request: web.Request) -> web.Response:
+        return self._method_not_allowed(request)
+
+    async def patch(self, request: web.Request) -> web.Response:
+        return self._method_not_allowed(request)
+
+    async def head(self, request: web.Request) -> web.Response:
+        return self._method_not_allowed(request)
 
     async def post(self, request: web.Request) -> web.Response:
         rt = runtime_of(request)
@@ -80,7 +95,7 @@ class McpView(HomeAssistantView):
             return _json(protocol.error(None, protocol.INVALID_REQUEST, "request too large"), status=413)
         try:
             msg = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             return _json(protocol.error(None, protocol.PARSE_ERROR, "parse error"), status=400)
         if isinstance(msg, list):
             # JSON-RPC batches were removed from MCP in 2025-06-18.

@@ -16,7 +16,8 @@ Last updated 2026-12-15. Branch `m1-connect-and-read` (no remote yet).
   - Repairs: `policy_invalid`, `builtin_mcp_enabled`, `metadata_fallback`, `no_approvers`, `no_external_url`, `unsupported_ha`; PRM route ownership is checked (not just the path).
   - Entities: kill switch plus `sensor.mcpguard_pending`, `sensor.mcpguard_last_decision`, `sensor.mcpguard_calls_today`.
   - Diagnostics with secret/entity redaction.
-  - 153 tests passing; ruff, `ruff format`, `mypy custom_components`, and `mypy --strict custom_components/mcpguard` clean; frontend `tsc --noEmit` and Vite build clean.
+  - Review hardening: strict loopback/PKCE/CIMD input checks, malformed-form and unexpected JSON-RPC error handling, hardened broker nonce/receipt/terminal-state handling, live-subscription reload cleanup, ETag caching and executor asset reads, config-flow validation/state preservation, and store/audit corruption resilience.
+  - 234 tests passing; ruff, `ruff format`, `mypy custom_components`, and `mypy --strict custom_components/mcpguard` clean; frontend `tsc --noEmit` and Vite build clean.
   - Bypass cases covered: B1–B3, B9, B14, B16, B17, B20–B29.
 
 Run checks:

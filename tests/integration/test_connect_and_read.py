@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -26,6 +27,7 @@ from custom_components.mcpguard.const import (
     TEXT,
     TOKEN,
 )
+from custom_components.mcpguard.store import TokenStore
 
 from ..conftest import BASE, RESOURCE, Phone, call, challenge, connect, rpc, started, tap
 
@@ -544,8 +546,8 @@ async def test_audit_flush_failure_denies_without_running_tool(
 async def test_no_store_on_all_mcp_responses(hass: HomeAssistant, client: Any, phone: Phone) -> None:
     from custom_components.mcpguard.runtime import RateLimiter
 
-    for method in (client.get, client.delete):
-        no_method = await method(MCP_PATH)
+    for method_name in ("get", "delete", "put", "patch", "head"):
+        no_method = await getattr(client, method_name)(MCP_PATH)
         assert no_method.status == 405
         assert no_method.headers["Cache-Control"] == "no-store"
     unauthenticated = await rpc(client, None, "ping")
@@ -642,9 +644,82 @@ async def test_guard_token_rejected_by_ha(hass: HomeAssistant, client: Any, phon
 async def test_unloaded_endpoints_404(hass: HomeAssistant, client: Any, guard: MockConfigEntry) -> None:
     await hass.config_entries.async_unload(guard.entry_id)
     assert (await client.get(PRM_WELL_KNOWN)).status == 404
+    assert (await client.get(MCP_PATH)).status == 404
     resp = await rpc(client, "x", "ping")
     assert resp.status == 404
     assert resp.headers["Cache-Control"] == "no-store"
+
+
+async def test_unload_survives_persistence_failure(
+    hass: HomeAssistant, client: Any, guard: MockConfigEntry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt = hass.data[DOMAIN]
+
+    async def fail(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rt.audit, "async_flush", fail)
+    monkeypatch.setattr(rt.store, "async_save", fail)
+    assert await hass.config_entries.async_unload(guard.entry_id) is True
+    assert DOMAIN not in hass.data
+
+
+async def test_remove_entry_removes_system_user_and_stores(
+    hass: HomeAssistant, client: Any, phone: Phone, guard: MockConfigEntry
+) -> None:
+    tokens = await connect(hass, client, phone)
+    user_id = guard.data["system_user_id"]
+    await hass.config_entries.async_remove(guard.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.auth.async_get_user(user_id) is None
+    assert DOMAIN not in hass.data
+    reloaded = TokenStore(hass)
+    await reloaded.async_load()
+    assert reloaded.connections == {}
+    assert reloaded.tokens == {}
+    assert reloaded.authenticate(tokens["access_token"]) is None
+
+
+@pytest.mark.usefixtures("home")
+async def test_history_positive_path(
+    hass: HomeAssistant, client: Any, phone: Phone, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = (await connect(hass, client, phone))["access_token"]
+    now = datetime.now(UTC).replace(microsecond=0)
+    eid = "light.office_lamp"
+    raw = {
+        eid: [
+            {"state": "on", "last_changed": (now - timedelta(minutes=30)).isoformat()},
+            {"s": "22.5", "lu": (now - timedelta(minutes=10)).timestamp()},
+        ]
+    }
+    captured: dict[str, Any] = {}
+
+    def fake_history(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return raw
+
+    class FakeRecorder:
+        async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
+            return func(*args)
+
+    monkeypatch.setattr(hass.config, "components", set(hass.config.components) | {"recorder"})
+    monkeypatch.setattr("homeassistant.components.recorder.get_instance", lambda _hass: FakeRecorder())
+    monkeypatch.setattr("homeassistant.components.recorder.history.get_significant_states", fake_history)
+    result = await call(client, token, "get_history", {"entity_id": "LIGHT.Office_Lamp", "hours": 1})
+    assert result["structuredContent"] == {
+        "entity_id": eid,
+        "points": [
+            {"t": (now - timedelta(minutes=30)).isoformat(), "state": "on"},
+            {"t": (now - timedelta(minutes=10)).isoformat(), "state": 22.5},
+        ],
+    }
+    assert captured["kwargs"]["no_attributes"] is True
+    assert captured["args"][3] == [eid]
+    rt = hass.data[DOMAIN]
+    rec = [r for r in rt.audit.records if r.event == "tool_call"][-1]
+    assert rec.resolved_entities == [eid]
 
 
 async def test_metadata_fallback_when_shadowed(hass: HomeAssistant, guard: MockConfigEntry) -> None:

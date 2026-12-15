@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from homeassistant.core import HomeAssistant
 
 from custom_components.mcpguard import runtime
-from custom_components.mcpguard.const import DOMAIN
-from custom_components.mcpguard.runtime import RateLimiter
+from custom_components.mcpguard.const import CONF_CLIENTS, DOMAIN
+from custom_components.mcpguard.runtime import RateLimiter, Runtime
 from custom_components.mcpguard.store import TokenStore
 
 
@@ -90,3 +92,44 @@ async def test_store_refresh_family_lookup_does_not_mutate(hass: HomeAssistant) 
     result = await store.refresh(issued.refresh_token, "https://client.example/cimd")
     assert not isinstance(result, str)
     assert result[0] is conn
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        [],
+        {"connections": "nope", "tokens": [1]},
+        {
+            "connections": [None, {"id": "broken"}],
+            "tokens": {"digest": "bad", "digest2": {"kind": "access"}},
+        },
+    ],
+)
+async def test_store_load_ignores_corrupt_entries(hass: HomeAssistant, corrupt: Any) -> None:
+    store = TokenStore(hass)
+    store._store.async_load = AsyncMock(return_value=corrupt)  # type: ignore[method-assign]
+    await store.async_load()
+    assert store.connections == {}
+    assert store.tokens == {}
+
+
+def test_runtime_clients_ignores_malformed_options() -> None:
+    rt = Runtime.__new__(Runtime)
+    rt.entry = SimpleNamespace(
+        data={},
+        options={
+            CONF_CLIENTS: {
+                "https://good.example/cimd": {"name": "Good", "profile": "p"},
+                "https://no-name.example/cimd": {"profile": "p"},
+                "https://bad-type.example/cimd": "nope",
+            }
+        },
+    )
+    clients = rt.clients()
+    assert clients["https://good.example/cimd"] == {"name": "Good", "profile": "p"}
+    assert "https://no-name.example/cimd" not in clients
+    assert "https://bad-type.example/cimd" not in clients
+    assert rt.base_url == ""
+    assert rt.issuer == "/api/mcpguard"
+    rt.entry = SimpleNamespace(data={"external_url": None}, options={})
+    assert rt.base_url == ""

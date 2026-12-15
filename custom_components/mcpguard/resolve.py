@@ -34,9 +34,11 @@ def normalise_entity_ids(values: Iterable[str]) -> list[str]:
         for part in raw.split(","):
             eid = part.strip().lower()
             if not eid:
-                continue
+                raise TargetError("malformed entity ID")
             if eid in _MATCH_ALL:
                 raise TargetError("'all' and 'none' are not allowed")
+            if len(eid) > 255:
+                raise TargetError("entity ID must be at most 255 characters")
             if not ENTITY_ID.match(eid):
                 raise TargetError("malformed entity ID")
             if eid in seen:

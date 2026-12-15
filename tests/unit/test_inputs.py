@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
-from custom_components.mcpguard.http.oauth import pkce_ok, redirect_allowed
-from custom_components.mcpguard.mcp.tools import TOOLS, ToolError
+from custom_components.mcpguard import _valid_external_url
+from custom_components.mcpguard.http.oauth import _valid_cimd_url, pkce_ok, redirect_allowed
+from custom_components.mcpguard.mcp.tools import TOOLS, ToolError, _downsample, _num
 from custom_components.mcpguard.readfilter import filter_attributes, sanitize_text
 from custom_components.mcpguard.resolve import TargetError, normalise_entity_ids
 
@@ -52,6 +55,41 @@ def test_get_state_entity_limit_after_normalisation() -> None:
         TOOLS["get_state"].validate({"entity_ids": [","]})
 
 
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("list_entities", {"limit": True}),
+        ("list_entities", {"limit": False}),
+        ("get_history", {"entity_id": "light.a", "hours": True}),
+    ],
+)
+def test_integer_tool_inputs_reject_booleans(tool: str, args: dict[str, object]) -> None:
+    """JSON booleans are not integers even though Python treats bool as int."""
+    with pytest.raises(ToolError):
+        TOOLS[tool].validate(args)
+    if tool == "get_history":
+        assert TOOLS[tool].validate({"entity_id": "light.a", "hours": 24})["hours"] == 24
+    else:
+        assert TOOLS[tool].validate({"limit": 200})["limit"] == 200
+
+
+def test_history_downsample_keeps_bucket_semantics() -> None:
+    """§9.4: mean for numeric buckets, last value for categorical, at most 200 points."""
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(hours=1)
+    numeric = [(start + timedelta(seconds=i * 9), str(float(i))) for i in range(400)]
+    points = _downsample(numeric, start, end)
+    assert len(points) == 200
+    assert points[0]["state"] == 0.5  # mean of 0 and 1 in the first 18-second bucket
+    categorical = [(start + timedelta(seconds=i * 9), "on" if i % 2 else "off") for i in range(400)]
+    cat_points = _downsample(categorical, start, end)
+    assert len(cat_points) == 200
+    assert cat_points[0]["state"] == "on"
+    assert _num("not-a-number") == "not-a-number"
+    assert _num("nan") == "nan"
+    assert _num("1.5") == 1.5
+
+
 # ---- §12 ---------------------------------------------------------------------------------
 
 
@@ -94,6 +132,13 @@ CODE = ["http://localhost/callback", "http://127.0.0.1/callback"]
         ("https://localhost:53682/callback", CODE, False),
         ("http://localhost:53682/callback#x", CODE, False),
         ("http://localhost:53682/callback?x=1", CODE, False),
+        ("http://localhost:abc/callback", CODE, False),
+        ("http://localhost:99999/callback", CODE, False),
+        ("http://user@localhost/callback", CODE, False),
+        ("http://[::1/callback", CODE, False),
+        ("http://localhost /callback", CODE, False),
+        ("http://[::1]:53682/callback", ["http://[::1]/callback"], True),
+        ("http://localhost/callback", ["http://[::1/callback"], False),
     ],
 )
 def test_redirect_allowed(uri, listed, ok) -> None:
@@ -104,3 +149,35 @@ def test_pkce() -> None:
     assert pkce_ok(VERIFIER, challenge())
     assert not pkce_ok(VERIFIER + "x", challenge())
     assert not pkce_ok("short", challenge("short"))
+    assert not pkce_ok(VERIFIER, "\u00e4" * 43)  # non-ASCII must not raise TypeError
+    assert not pkce_ok("\u00e4" * 43, challenge())
+    assert not pkce_ok(VERIFIER, "A" * 42 + "+")
+    assert not pkce_ok("x" * 43 + " ", challenge())
+
+
+@pytest.mark.parametrize(
+    ("url", "ok"),
+    [
+        ("https://claude.ai/oauth/mcp-oauth-client-metadata", True),
+        ("http://claude.ai/oauth/mcp-oauth-client-metadata", False),
+        ("https://user@claude.ai/oauth/mcp-oauth-client-metadata", False),
+        ("https://claude.ai/oauth/mcp-oauth-client-metadata#frag", False),
+        ("https://[::1/call", False),
+        ("", False),
+    ],
+)
+def test_cimd_url_validation(url: str, ok: bool) -> None:
+    assert _valid_cimd_url(url) is ok
+
+
+@pytest.mark.parametrize(
+    ("url", "ok"),
+    [
+        ("https://guard.example", True),
+        ("https://guard.example/", True),
+        ("http://guard.example", False),
+        ("https://[::1", False),
+    ],
+)
+def test_valid_external_url(url: str, ok: bool) -> None:
+    assert _valid_external_url(url) is ok

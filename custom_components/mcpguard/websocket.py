@@ -9,6 +9,7 @@ Note: `id` is the WebSocket message ID, so payload IDs use explicit names
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict
 import logging
 from typing import Any
@@ -22,9 +23,11 @@ from .const import DOMAIN
 from .facts import FactsBuilder
 from .policy.engine import CONTROL, READ, Tier, entity_tier
 from .policy.schema import profile_tools
+from .readfilter import sanitize_text
 from .runtime import Runtime
 
 _LOGGER = logging.getLogger(__name__)
+_WS_SUBSCRIPTIONS = f"{DOMAIN}_ws_subscriptions"
 
 
 @callback
@@ -69,14 +72,19 @@ def ws_profiles_list(hass: HomeAssistant, connection: websocket_api.ActiveConnec
         }
         for profile in rt.policy.profiles.values()
     ]
-    clients = [
-        {
-            "client_id": client_id,
-            "name": config.get("name", client_id),
-            "profile": config.get("profile", ""),
-        }
-        for client_id, config in sorted(rt.clients().items())
-    ]
+    clients = []
+    for client_id, config in sorted(rt.clients().items()):
+        if not isinstance(config, dict):
+            continue
+        name = config.get("name", client_id)
+        profile = config.get("profile", "")
+        clients.append(
+            {
+                "client_id": client_id,
+                "name": str(name),
+                "profile": str(profile),
+            }
+        )
     connection.send_result(msg["id"], {"profiles": profiles, "clients": clients})
 
 
@@ -177,6 +185,9 @@ def ws_requests_decide(hass: HomeAssistant, connection: websocket_api.ActiveConn
     if req is None or req.prompt_id is None:
         connection.send_error(msg["id"], "not_found", "unknown request")
         return
+    if req.status != "pending":
+        connection.send_error(msg["id"], "not_found", "request is no longer pending")
+        return
     prompt = rt.broker.decide_panel(req.prompt_id, msg["decision"] == "approve", connection.user.id)
     if prompt is None:
         connection.send_error(msg["id"], "not_allowed", "request closed, or you are not an approver")
@@ -213,9 +224,13 @@ async def ws_tokens_create_static(
             "static tokens require a profile with ask_tier disabled; asks would become denies",
         )
         return
+    name = sanitize_text(msg["name"], 64)
+    if not name:
+        connection.send_error(msg["id"], "invalid_name", "name must not be empty")
+        return
     conn = await rt.store.create_connection(
         client_id="static",
-        client_name=msg["name"],
+        client_name=name,
         profile=msg["profile"],
         kind="static",
         approved_by=connection.user.id,
@@ -270,9 +285,12 @@ def ws_policy_preview(hass: HomeAssistant, connection: websocket_api.ActiveConne
     """Entities by tier for one profile (the panel's Permissions tab)."""
     if (rt := _rt(hass, connection, msg["id"])) is None:
         return
+    if rt.policy is None:
+        connection.send_error(msg["id"], "invalid_policy", rt.policy_error or "MCP Guard policy is invalid")
+        return
     profile = rt.profile(msg["profile"])
-    if profile is None or rt.policy is None:
-        connection.send_error(msg["id"], "invalid_profile", rt.policy_error or "unknown profile")
+    if profile is None:
+        connection.send_error(msg["id"], "invalid_profile", "unknown profile")
         return
     fb = FactsBuilder(hass)
     out: dict[str, dict[str, list[str]]] = {READ: {}, CONTROL: {}}
@@ -327,11 +345,11 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
 
     @callback
     def on_connection(event: Event) -> None:
-        send({"kind": "connection", **event.data})
+        send({**event.data, "kind": "connection"})
 
     @callback
     def on_decision(event: Event) -> None:
-        send({"kind": "decision", **event.data})
+        send({**event.data, "kind": "decision"})
 
     unsubs = [
         rt.audit.subscribe(on_audit),
@@ -341,6 +359,25 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
     ]
     removed = False
 
+    active: dict[str, set[Callable[[], None]]] = hass.data.setdefault(_WS_SUBSCRIPTIONS, {})
+    entry_id = rt.entry.entry_id
+    subs = active.get(entry_id)
+    if subs is None:
+        subs = active[entry_id] = set()
+
+        @callback
+        def cleanup() -> None:
+            stale = active.pop(entry_id, None)
+            if not stale:
+                return
+            for close_sub in list(stale):
+                try:
+                    close_sub()
+                except Exception:  # noqa: BLE001 - unloading must not fail on a dead socket
+                    _LOGGER.debug("Could not close panel subscription for %s", entry_id)
+
+        rt.entry.async_on_unload(cleanup)
+
     def unsubscribe() -> None:
         nonlocal removed
         if removed:
@@ -348,6 +385,13 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         removed = True
         for unsub in unsubs:
             unsub()
+        subs.discard(close)
+        subs.discard(unsubscribe)
 
+    def close() -> None:
+        send({"kind": "reload"})
+        unsubscribe()
+
+    subs.add(close)
     connection.subscriptions[msg["id"]] = unsubscribe
     connection.send_result(msg["id"])

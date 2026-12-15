@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from aiohttp import web
@@ -21,6 +22,16 @@ PANEL_JS_PATH = f"/api/{DOMAIN}/panel/{PANEL_ELEMENT}.js"
 PANEL_ASSET = Path(__file__).with_name(f"{PANEL_ELEMENT}.js")
 
 
+def _read_asset() -> bytes:
+    return PANEL_ASSET.read_bytes()
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
+    if not header:
+        return False
+    return any(part.strip() in (etag, "*") for part in header.split(","))
+
+
 class PanelAssetView(HomeAssistantView):
     """Serve the prebuilt panel module without requiring an HA auth header.
 
@@ -34,13 +45,22 @@ class PanelAssetView(HomeAssistantView):
     requires_auth = False
 
     async def get(self, request: web.Request) -> web.Response:
-        if runtime_of(request) is None or not PANEL_ASSET.is_file():
+        rt = runtime_of(request)
+        if rt is None:
             return web.Response(status=404, headers={"Cache-Control": "no-cache"})
+        try:
+            body = await rt.hass.async_add_executor_job(_read_asset)
+        except OSError:
+            return web.Response(status=404, headers={"Cache-Control": "no-cache"})
+        etag = f'"{hashlib.sha256(body).hexdigest()[:16]}"'
+        headers = {"Cache-Control": "no-cache", "ETag": etag, "X-Content-Type-Options": "nosniff"}
+        if _etag_matches(request.headers.get("If-None-Match"), etag):
+            return web.Response(status=304, headers=headers)
         return web.Response(
-            body=PANEL_ASSET.read_bytes(),
+            body=body,
             content_type="text/javascript",
             charset="utf-8",
-            headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
+            headers=headers,
         )
 
 

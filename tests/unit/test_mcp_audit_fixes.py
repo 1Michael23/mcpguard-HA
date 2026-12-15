@@ -8,7 +8,14 @@ from typing import Any
 
 import pytest
 
-from custom_components.mcpguard.audit import MAX_RECORDS, AuditFlushError, AuditLog, AuditRecord, _AuditStore
+from custom_components.mcpguard.audit import (
+    MAX_RECORDS,
+    AuditFlushError,
+    AuditLog,
+    AuditRecord,
+    _AuditStore,
+    redact_args,
+)
 from custom_components.mcpguard.const import TEXT
 from custom_components.mcpguard.mcp import protocol
 from custom_components.mcpguard.policy.engine import Policy, Profile
@@ -33,6 +40,8 @@ class FakeRuntime:
     def __init__(self, policy: Policy | None) -> None:
         self.policy = policy
         self.audit = FakeAudit()
+        self.enabled = True
+        self.limit_read_conn = SimpleNamespace(hit=lambda _key: True)
 
     def profile(self, name: str) -> Profile | None:
         if self.policy is None:
@@ -91,6 +100,30 @@ async def test_missing_profile_denies_as_tool_result() -> None:
     assert result["content"][0]["text"] == TEXT["deny"]
 
 
+async def test_non_object_params_is_invalid_params() -> None:
+    rt = FakeRuntime(_policy(frozenset({"whoami"})))
+    msg = {"jsonrpc": "2.0", "id": 7, "method": "ping", "params": []}
+    response = await protocol.handle(rt, _conn(), msg, None)
+    assert response == {"jsonrpc": "2.0", "id": 7, "error": {"code": -32602, "message": "params must be an object"}}
+
+
+@pytest.mark.parametrize("arguments", [[], "", 0, False])
+async def test_non_object_arguments_is_invalid_arguments(arguments: Any) -> None:
+    rt = FakeRuntime(_policy(frozenset({"whoami"})))
+    msg = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "whoami", "arguments": arguments},
+    }
+    response = await protocol.handle(rt, _conn(), msg, None)
+    assert response is not None
+    result = response["result"]
+    assert result["isError"] is True
+    assert result["structuredContent"] == {"error": "arguments must be an object"}
+    assert [(r.tool, r.outcome) for r in rt.audit.records] == [("whoami", "invalid_arguments")]
+
+
 async def test_audit_store_propagates_write_error() -> None:
     """HA's Store swallows WriteError; the audit store re-raises a distinct error for P6."""
     from unittest.mock import patch
@@ -143,3 +176,40 @@ def test_finish_survives_schedule_and_listener_failures(monkeypatch: pytest.Monk
     log.finish(rec, outcome="ok")
     assert rec.outcome == "ok"
     assert seen == [rec]
+
+
+async def test_event_and_begin_survive_schedule_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    log = _bare_audit_log()
+
+    def fail_schedule() -> None:
+        raise RuntimeError("timer failed")
+
+    monkeypatch.setattr(log, "_schedule", fail_schedule)
+    event = log.event("connection_created", connection_id="c_1")
+    assert log.records[-1] is event
+    rec = AuditRecord(tool="whoami")
+    assert await log.begin(rec, flush=False) is rec
+    assert log.records[-1] is rec
+
+
+def test_redact_args_caps_depth_and_truncates() -> None:
+    nested: Any = "leaf"
+    for _ in range(1000):
+        nested = [nested]
+    redacted = redact_args(nested)
+    depth = 0
+    node = redacted
+    while isinstance(node, list):
+        depth += 1
+        node = node[0]
+    assert depth <= 8
+    assert node == "…[truncated]"
+    long_text = "x" * 500
+    assert redact_args(long_text) == "x" * 200 + "…[truncated]"
+
+
+def test_query_limit_zero_returns_empty() -> None:
+    log = _bare_audit_log()
+    log.records.append(AuditRecord(tool="whoami", outcome="ok"))
+    assert log.query(limit=0) == []
+    assert len(log.query(limit=1)) == 1

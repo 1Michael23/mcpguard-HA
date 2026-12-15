@@ -99,9 +99,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> 
     entry.async_on_unload(broker.async_stop)
 
     async def _housekeeping(_now: object) -> None:
-        await store.async_prune()
+        try:
+            await store.async_prune()
+        except Exception:
+            _LOGGER.exception("Could not prune stored MCP Guard tokens")
+        oauth.prune_requests(rt)
         broker.prune()
-        _check_approvers(hass, rt)
+        try:
+            _check_approvers(hass, rt)
+        except Exception:
+            _LOGGER.exception("Could not check MCP Guard approver health")
 
     entry.async_on_unload(async_track_time_interval(hass, _housekeeping, timedelta(minutes=10)))
     entry.async_on_unload(entry.add_update_listener(_async_reload))
@@ -124,9 +131,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> 
 async def async_unload_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> bool:
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok:
-        await entry.runtime_data.audit.async_flush()
-        await entry.runtime_data.store.async_save()
-        if hass.data.get(DOMAIN) is entry.runtime_data:
+        runtime = entry.runtime_data
+        try:
+            await runtime.audit.async_flush()
+        except Exception:
+            _LOGGER.exception("Could not flush MCP Guard audit log while unloading")
+        try:
+            await runtime.store.async_save()
+        except Exception:
+            _LOGGER.exception("Could not save MCP Guard connections while unloading")
+        if hass.data.get(DOMAIN) is runtime:
             hass.data.pop(DOMAIN)
             panel.async_remove_panel(hass)
     return ok
@@ -135,6 +149,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) ->
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     if (user_id := entry.data.get(CONF_SYSTEM_USER)) and (user := await hass.auth.async_get_user(user_id)):
         await hass.auth.async_remove_user(user)
+    await TokenStore(hass).async_remove()
+    await AuditLog(hass).async_remove()
 
 
 async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -171,7 +187,10 @@ async def _startup_checks(hass: HomeAssistant, rt: Runtime) -> None:
 def _valid_external_url(url: object) -> bool:
     if not isinstance(url, str) or not url.strip():
         return False
-    parsed = urlsplit(url.strip())
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return False
     return (
         parsed.scheme == "https"
         and bool(parsed.hostname)

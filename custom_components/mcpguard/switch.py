@@ -26,11 +26,15 @@ class EnabledSwitch(SwitchEntity, RestoreEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "enabled"
     _attr_icon = "mdi:shield-key"
+    _attr_should_poll = False
 
     def __init__(self, entry: ConfigEntry[Runtime]) -> None:
         self._rt = entry.runtime_data
         self._attr_unique_id = f"{entry.entry_id}_enabled"
-        self.entity_id = f"switch.{DOMAIN}_enabled"
+
+    @property
+    def suggested_object_id(self) -> str:
+        return f"{DOMAIN}_enabled"
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

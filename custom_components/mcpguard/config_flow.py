@@ -61,13 +61,26 @@ def detect_external_url(hass: HomeAssistant) -> str | None:
 
 
 def _valid_external(url: str) -> bool:
-    p = urlsplit(url)
-    return p.scheme == "https" and bool(p.hostname) and p.path in ("", "/") and not p.query and not p.fragment
+    try:
+        p = urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        p.scheme == "https"
+        and bool(p.hostname)
+        and p.username is None
+        and p.password is None
+        and p.path in ("", "/")
+        and not p.query
+        and not p.fragment
+    )
 
 
 def _device_options(hass: HomeAssistant) -> list[SelectOptionDict]:
     out = []
     for entry in hass.config_entries.async_entries("mobile_app"):
+        if entry.disabled_by is not None or not entry.data.get("user_id"):
+            continue
         name = str(entry.data.get("device_name", entry.title))
         os_name = entry.data.get("os_name") or "?"
         out.append(SelectOptionDict(value=entry.entry_id, label=f"{name} ({os_name})"))
@@ -112,12 +125,15 @@ class McpGuardConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self.async_step_approvers()
             errors[CONF_EXTERNAL_URL] = "invalid_url"
         detected = detect_external_url(self.hass)
+        if detected and not _valid_external(detected.strip().rstrip("/")):
+            detected = None
+        submitted = str(user_input.get(CONF_EXTERNAL_URL, "")).strip() if user_input is not None else ""
         builtin = bool(self.hass.config_entries.async_entries("mcp_server"))
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_EXTERNAL_URL, default=detected or ""): TextSelector(
+                    vol.Required(CONF_EXTERNAL_URL, default=submitted or detected or ""): TextSelector(
                         TextSelectorConfig(type=TextSelectorType.URL)
                     )
                 }
@@ -146,12 +162,13 @@ class McpGuardConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._data[CONF_PANEL_APPROVERS] = list(user_input.get(CONF_PANEL_APPROVERS, []))
                 return await self.async_step_test_prompt()
             errors[CONF_APPROVER_DEVICES] = "no_devices"
+        panel_default = list(user_input.get(CONF_PANEL_APPROVERS, [])) if user_input is not None else []
         return self.async_show_form(
             step_id="approvers",
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_APPROVER_DEVICES): _multi(devices),
-                    vol.Optional(CONF_PANEL_APPROVERS, default=[]): _multi(await _admin_options(self.hass)),
+                    vol.Optional(CONF_PANEL_APPROVERS, default=panel_default): _multi(await _admin_options(self.hass)),
                 }
             ),
             errors=errors,
@@ -169,8 +186,7 @@ class McpGuardConfigFlow(ConfigFlow, domain=DOMAIN):
                 "Unlock your phone and tap Approve to finish setting up MCP Guard.",
                 ttl=TEST_TIMEOUT,
             )
-            while prompt.state == "pending":
-                await broker.wait(prompt.id, TEST_TIMEOUT)
+            await broker.wait(prompt.id, TEST_TIMEOUT)
             return prompt.state == APPROVED
         finally:
             broker.async_stop()
@@ -252,14 +268,23 @@ class McpGuardOptionsFlow(OptionsFlow):
         opts = dict(entry.options)
         approvals = dict(opts.get(CONF_APPROVALS, {}))
         limits = dict(opts.get("limits", {}))
+        device_options = _device_options(self.hass)
+        admin_options = await _admin_options(self.hass)
+        device_ids = {str(option["value"]) for option in device_options}
+        admin_ids = {str(option["value"]) for option in admin_options}
         errors: dict[str, str] = {}
         if user_input is not None:
-            start, end = (user_input.get("quiet_start") or "").strip(), (user_input.get("quiet_end") or "").strip()
+            start = str(user_input.get("quiet_start") or "").strip()
+            end = str(user_input.get("quiet_end") or "").strip()
             if not user_input.get(CONF_APPROVER_DEVICES):
                 errors[CONF_APPROVER_DEVICES] = "no_devices"
-            elif bool(start) != bool(end) or not all(_hhmm_ok(v) for v in (start, end) if v):
+            if start and not _hhmm_ok(start):
                 errors["quiet_start"] = "invalid_quiet_hours"
-            else:
+            elif end and not _hhmm_ok(end):
+                errors["quiet_end"] = "invalid_quiet_hours"
+            elif bool(start) != bool(end):
+                errors["quiet_start" if start else "quiet_end"] = "invalid_quiet_hours"
+            if not errors:
                 approvals["expiry_seconds"] = int(user_input["expiry_seconds"])
                 approvals["quiet_hours"] = {"start": start, "end": end} if start and end else None
                 limits["entities_per_call"] = int(user_input["entities_per_call"])
@@ -271,28 +296,44 @@ class McpGuardOptionsFlow(OptionsFlow):
                     CONF_APPROVER_DEVICES: list(user_input[CONF_APPROVER_DEVICES]),
                     CONF_PANEL_APPROVERS: list(user_input.get(CONF_PANEL_APPROVERS, [])),
                 }
-                self.hass.config_entries.async_update_entry(entry, data=data)
+                # Update both together so the entry reloads once, not twice.
+                self.hass.config_entries.async_update_entry(entry, data=data, options=opts)
                 return self.async_create_entry(data=opts)
+        submitted = user_input or {}
         qh = approvals.get("quiet_hours") or {}
+        approver_default = [
+            str(value)
+            for value in submitted.get(
+                CONF_APPROVER_DEVICES,
+                list_ids(self.hass, entry.data.get(CONF_APPROVER_DEVICES, [])),
+            )
+            if str(value) in device_ids
+        ]
+        panel_default = [
+            str(value)
+            for value in submitted.get(CONF_PANEL_APPROVERS, entry.data.get(CONF_PANEL_APPROVERS, []))
+            if str(value) in admin_ids
+        ]
+        expiry_default = submitted.get("expiry_seconds", approvals.get("expiry_seconds", DEFAULT_EXPIRY))
+        quiet_start_default = submitted.get("quiet_start", qh.get("start"))
+        quiet_end_default = submitted.get("quiet_end", qh.get("end"))
+        entities_default = submitted.get("entities_per_call", limits.get("entities_per_call", 10))
+        control_default = submitted.get("control_calls_per_hour", limits.get("control_calls_per_hour", 30))
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_APPROVER_DEVICES, default=list_ids(self.hass, entry.data.get(CONF_APPROVER_DEVICES, []))
-                    ): _multi(_device_options(self.hass)),
-                    vol.Optional(CONF_PANEL_APPROVERS, default=entry.data.get(CONF_PANEL_APPROVERS, [])): _multi(
-                        await _admin_options(self.hass)
-                    ),
-                    vol.Required("expiry_seconds", default=approvals.get("expiry_seconds", DEFAULT_EXPIRY)): vol.All(
+                    vol.Required(CONF_APPROVER_DEVICES, default=approver_default): _multi(device_options),
+                    vol.Optional(CONF_PANEL_APPROVERS, default=panel_default): _multi(admin_options),
+                    vol.Required("expiry_seconds", default=expiry_default): vol.All(
                         vol.Coerce(int), vol.Range(60, 900)
                     ),
-                    vol.Optional("quiet_start", description={"suggested_value": qh.get("start")}): cv.string,
-                    vol.Optional("quiet_end", description={"suggested_value": qh.get("end")}): cv.string,
-                    vol.Required("entities_per_call", default=limits.get("entities_per_call", 10)): vol.All(
+                    vol.Optional("quiet_start", description={"suggested_value": quiet_start_default}): cv.string,
+                    vol.Optional("quiet_end", description={"suggested_value": quiet_end_default}): cv.string,
+                    vol.Required("entities_per_call", default=entities_default): vol.All(
                         vol.Coerce(int), vol.Range(1, 50)
                     ),
-                    vol.Required("control_calls_per_hour", default=limits.get("control_calls_per_hour", 30)): vol.All(
+                    vol.Required("control_calls_per_hour", default=control_default): vol.All(
                         vol.Coerce(int), vol.Range(1, 1000)
                     ),
                 }

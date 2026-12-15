@@ -12,10 +12,11 @@ import hashlib
 import html
 import json
 import logging
+import re
 import secrets
 import time
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import SplitResult, urlencode, urlsplit
 
 from aiohttp import ClientError, ClientTimeout, web
 
@@ -57,6 +58,8 @@ PAGE_HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_PKCE_CHALLENGE = re.compile(r"^[A-Za-z0-9_-]{43,128}$")
+_PKCE_VERIFIER = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 
 
 def runtime_of(request: web.Request) -> Runtime | None:
@@ -116,8 +119,44 @@ def asm_document(rt: Runtime) -> dict[str, Any]:
     }
 
 
-class _JsonDocView(HomeAssistantView):
+class _OAuthView(HomeAssistantView):
+    """Every OAuth response, including wrong-method rejections, is no-store."""
+
     requires_auth = False
+    allowed_method = "GET"
+
+    async def _method_not_allowed(self, request: web.Request) -> web.Response:
+        return web.Response(status=405, headers={**NO_STORE, "Allow": self.allowed_method})
+
+    async def post(self, request: web.Request) -> web.Response:
+        return await self._method_not_allowed(request)
+
+    async def put(self, request: web.Request) -> web.Response:
+        return await self._method_not_allowed(request)
+
+    async def patch(self, request: web.Request) -> web.Response:
+        return await self._method_not_allowed(request)
+
+    async def delete(self, request: web.Request) -> web.Response:
+        return await self._method_not_allowed(request)
+
+    async def head(self, request: web.Request) -> web.Response:
+        return await self._method_not_allowed(request)
+
+
+class _GetOAuthView(_OAuthView):
+    async def get(self, request: web.Request) -> web.Response:
+        return await self._method_not_allowed(request)
+
+
+class _PostOAuthView(_OAuthView):
+    allowed_method = "POST"
+
+    async def get(self, request: web.Request) -> web.Response:
+        return await self._method_not_allowed(request)
+
+
+class _JsonDocView(_GetOAuthView):
     cors_allowed = True
 
     def document(self, rt: Runtime) -> dict[str, Any]:
@@ -159,9 +198,23 @@ class AsmView(_JsonDocView):
 # ---- redirect URIs (§7.5) ----------------------------------------------------------
 
 
+def _parse_loopback(uri: str) -> SplitResult | None:
+    if not isinstance(uri, str) or not uri or "#" in uri or any(ch.isspace() or ord(ch) < 0x20 for ch in uri):
+        return None
+    try:
+        p = urlsplit(uri)
+        if p.scheme != "http" or p.hostname not in LOOPBACK_HOSTS:
+            return None
+        if p.username is not None or p.password is not None:
+            return None
+        _ = p.port  # rejects malformed or out-of-range ports
+    except ValueError:
+        return None
+    return p
+
+
 def _is_loopback(uri: str) -> bool:
-    p = urlsplit(uri)
-    return p.scheme == "http" and p.hostname in LOOPBACK_HOSTS
+    return _parse_loopback(uri) is not None
 
 
 def redirect_allowed(uri: str, listed: list[str]) -> bool:
@@ -170,22 +223,36 @@ def redirect_allowed(uri: str, listed: list[str]) -> bool:
         return False
     if uri == CLAUDE_CALLBACK:
         return uri in listed
-    if not _is_loopback(uri):
+    p = _parse_loopback(uri)
+    if p is None:
         return False
-    p = urlsplit(uri)
     for allowed in listed:
-        if not isinstance(allowed, str) or not _is_loopback(allowed):
+        if not isinstance(allowed, str):
             continue
-        a = urlsplit(allowed)
+        a = _parse_loopback(allowed)
+        if a is None:
+            continue
         if a.hostname == p.hostname and a.path == p.path and a.query == p.query:
             return True  # RFC 8252 §7.3: the port is not compared
     return False
+
+
+def _valid_cimd_url(client_id: str) -> bool:
+    if not isinstance(client_id, str) or not client_id or any(ch.isspace() or ord(ch) < 0x20 for ch in client_id):
+        return False
+    try:
+        p = urlsplit(client_id)
+    except ValueError:
+        return False
+    return p.scheme == "https" and bool(p.hostname) and p.username is None and p.password is None and not p.fragment
 
 
 # ---- CIMD (§7.4) ----------------------------------------------------------------------
 
 
 async def fetch_cimd(rt: Runtime, client_id: str) -> dict[str, Any] | None:
+    if not _valid_cimd_url(client_id):
+        return None
     cached = rt.cimd_cache.get(client_id)
     if cached and time.time() - cached.fetched_at < CIMD_CACHE_TTL:
         return cached.doc
@@ -201,14 +268,14 @@ async def fetch_cimd(rt: Runtime, client_id: str) -> dict[str, Any] | None:
                 _LOGGER.warning("Client metadata %s: HTTP %s", client_id, resp.status)
                 return None
             raw = await resp.content.read(CIMD_MAX_BYTES + 1)
-    except (ClientError, TimeoutError) as err:
+    except (ClientError, TimeoutError, ValueError) as err:
         _LOGGER.warning("Client metadata %s: %s", client_id, err)
         return None
     if len(raw) > CIMD_MAX_BYTES:
         return None
     try:
         doc = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(doc, dict) or doc.get("client_id") != client_id:
         _LOGGER.warning("Client metadata %s: client_id mismatch", client_id)
@@ -249,7 +316,7 @@ class ConnRequest:
         }
 
 
-def _prune_requests(rt: Runtime) -> None:
+def prune_requests(rt: Runtime) -> None:
     now = time.monotonic()
     for rid, req in list(rt.requests.items()):
         if req.status == "pending" and now - req.created > REQUEST_TTL:
@@ -258,10 +325,9 @@ def _prune_requests(rt: Runtime) -> None:
             del rt.requests[rid]
 
 
-class AuthorizeView(HomeAssistantView):
+class AuthorizeView(_GetOAuthView):
     url = AUTHORIZE
     name = "api:mcpguard:authorize"
-    requires_auth = False
 
     async def get(self, request: web.Request) -> web.Response:
         rt = runtime_of(request)
@@ -280,15 +346,17 @@ class AuthorizeView(HomeAssistantView):
         # Nothing below redirects to the client until the redirect URI is validated,
         # so every error is returned here as a machine-readable OAuth error
         # (RFC 6749 §4.1.2.1).
+        if not rt.limit_authorize_ip.hit(client_ip(request) or "?"):
+            rt.notice("dropped_requests", "MCP Guard", "Connection requests were dropped by the rate limit.")
+            # Do not write an audit record per dropped request: that would let an
+            # unauthenticated client flush the audit ring buffer.
+            return oauth_error("slow_down", "Too many connection requests. Try again later.", 429)
         client_id = q.get("client_id", "")
         clients = rt.clients()
         if client_id not in clients:
             return fail("invalid_client", "This client is not allowed to connect.")
-        if not client_id.startswith("https://"):
+        if not _valid_cimd_url(client_id):
             return fail("invalid_client", "Client ID must be an HTTPS URL.")
-        if not rt.limit_authorize_ip.hit(client_ip(request) or "?"):
-            rt.notice("dropped_requests", "MCP Guard", "Connection requests were dropped by the rate limit.")
-            return fail("slow_down", "Too many connection requests. Try again later.", 429)
         if rt.policy is None:
             return fail(
                 "temporarily_unavailable", "MCP Guard's policy is invalid; fix it in Home Assistant first.", 503
@@ -303,7 +371,7 @@ class AuthorizeView(HomeAssistantView):
         if q.get("response_type") != "code":
             return fail("unsupported_response_type", "response_type must be code.")
         challenge = q.get("code_challenge", "")
-        if q.get("code_challenge_method") != "S256" or not 43 <= len(challenge) <= 128:
+        if q.get("code_challenge_method") != "S256" or not _PKCE_CHALLENGE.fullmatch(challenge):
             return fail("invalid_request", "PKCE with S256 is required.")
         if not q.get("state"):
             return fail("invalid_request", "state is required.")
@@ -314,10 +382,10 @@ class AuthorizeView(HomeAssistantView):
         if scope is not None and set(scope.split()) - {SCOPE}:
             return fail("invalid_scope", "Unsupported scope.")
 
-        _prune_requests(rt)
+        prune_requests(rt)
         if sum(1 for r in rt.requests.values() if r.status == "pending") >= MAX_OPEN_REQUESTS:
             rt.notice("dropped_requests", "MCP Guard", "Connection requests were dropped: too many open.")
-            return fail("slow_down", "Too many open connection requests. Try again in a few minutes.", 429)
+            return oauth_error("slow_down", "Too many open connection requests. Try again in a few minutes.", 429)
         if not rt.broker.approvers():
             return fail("temporarily_unavailable", "No approver phones are configured.", 503)
 
@@ -341,7 +409,10 @@ class AuthorizeView(HomeAssistantView):
 
         def on_decided(prompt: Prompt) -> None:
             if prompt.state != APPROVED:
-                req.status = "rejected" if prompt.state == "rejected" else "expired"
+                if req.status == "pending":
+                    req.status = "rejected" if prompt.state == "rejected" else "expired"
+                return
+            if req.status != "pending":
                 return
             code = rt.store.issue_code(
                 client_id=req.client_id,
@@ -357,14 +428,19 @@ class AuthorizeView(HomeAssistantView):
             req.redirect = f"{req.redirect_uri}{sep}{urlencode(params)}"
             req.status = "approved"
 
-        prompt = await rt.broker.create(
-            "connect",
-            f"{name} wants to connect",
-            f"{name} wants to connect to MCP Guard. Code: {req.words}",
-            ttl=REQUEST_TTL,
-            details_uri="/mcpguard/connections",
-            on_decided=on_decided,
-        )
+        try:
+            prompt = await rt.broker.create(
+                "connect",
+                f"{name} wants to connect",
+                f"{name} wants to connect to MCP Guard. Code: {req.words}",
+                ttl=REQUEST_TTL,
+                details_uri="/mcpguard/connections",
+                on_decided=on_decided,
+            )
+        except Exception:
+            rt.requests.pop(req.id, None)
+            _LOGGER.exception("Could not create connection request prompt")
+            return fail("temporarily_unavailable", "Could not send the approval prompt.", 503)
         req.prompt_id = prompt.id
         rt.audit.event(
             "connection_requested",
@@ -415,25 +491,25 @@ AUTHORIZE_SCRIPT = """
 """.replace("__STATUS__", AUTHORIZE_STATUS)
 
 
-class AuthorizeScriptView(HomeAssistantView):
+class AuthorizeScriptView(_GetOAuthView):
     url = AUTHORIZE_JS
     name = "api:mcpguard:authorize_js"
-    requires_auth = False
 
     async def get(self, request: web.Request) -> web.Response:
+        if runtime_of(request) is None:
+            return not_found()
         return web.Response(text=AUTHORIZE_SCRIPT, content_type="application/javascript", headers=PAGE_HEADERS)
 
 
-class AuthorizeStatusView(HomeAssistantView):
+class AuthorizeStatusView(_GetOAuthView):
     url = AUTHORIZE_STATUS
     name = "api:mcpguard:authorize_status"
-    requires_auth = False
 
     async def get(self, request: web.Request) -> web.Response:
         rt = runtime_of(request)
         if rt is None:
             return not_found()
-        _prune_requests(rt)
+        prune_requests(rt)
         req = rt.requests.get(request.query.get("id", ""))
         cookie = request.cookies.get(COOKIE_NAME)
         if req is None or not cookie or not secrets.compare_digest(token_hash(cookie), req.binding_hash):
@@ -450,24 +526,29 @@ class AuthorizeStatusView(HomeAssistantView):
 
 
 def pkce_ok(verifier: str, challenge: str) -> bool:
-    if not 43 <= len(verifier) <= 128:
+    if not isinstance(verifier, str) or not isinstance(challenge, str):
+        return False
+    if not _PKCE_VERIFIER.fullmatch(verifier) or not _PKCE_CHALLENGE.fullmatch(challenge):
         return False
     digest = hashlib.sha256(verifier.encode()).digest()
     computed = base64.urlsafe_b64encode(digest).decode().rstrip("=")
     return secrets.compare_digest(computed, challenge)
 
 
-class TokenView(HomeAssistantView):
+class TokenView(_PostOAuthView):
     url = TOKEN
     name = "api:mcpguard:token"
-    requires_auth = False
     cors_allowed = True
 
     async def post(self, request: web.Request) -> web.Response:
         rt = runtime_of(request)
         if rt is None:
             return not_found()
-        form = await request.post()
+        try:
+            form = await request.post()
+        except Exception:
+            _LOGGER.debug("Could not parse token request body", exc_info=True)
+            return oauth_error("invalid_request", "malformed request body")
         grant = str(form.get("grant_type", ""))
         client_id = str(form.get("client_id", ""))
         if client_id not in rt.clients():
@@ -551,17 +632,20 @@ class TokenView(HomeAssistantView):
         )
 
 
-class RevokeView(HomeAssistantView):
+class RevokeView(_PostOAuthView):
     url = REVOKE
     name = "api:mcpguard:revoke"
-    requires_auth = False
     cors_allowed = True
 
     async def post(self, request: web.Request) -> web.Response:
         rt = runtime_of(request)
         if rt is None:
             return not_found()
-        form = await request.post()
+        try:
+            form = await request.post()
+        except Exception:
+            _LOGGER.debug("Could not parse revocation request body", exc_info=True)
+            return web.Response(status=200, headers=NO_STORE)
         value = str(form.get("token", ""))
         if value:
             conn = rt.store.token_connection(value)

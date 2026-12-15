@@ -1063,7 +1063,7 @@ All are labelled `AI never` automatically.
 | `mcpguard/tokens/create_static` | `{name, profile}` | `{connection_id, token}` shown once |
 | `mcpguard/audit/query` | `{since?, until?, client?, decision?, entity_id?, limit≤500}` | records newest first |
 | `mcpguard/policy/preview` | `{profile}` | entities by tier |
-| `mcpguard/subscribe` | `{}` | live change events for the panel (audit, prompt, connection, decision) |
+| `mcpguard/subscribe` | `{}` | live change events for the panel (audit, prompt, connection, decision) and `reload` on integration unload/reload |
 | `mcpguard/proposals/list` | `{state?}` | proposals (M4) |
 | `mcpguard/proposals/decide` | `{id, decision: approve\|reject}` | proposal (M4) |
 

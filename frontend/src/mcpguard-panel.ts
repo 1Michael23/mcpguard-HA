@@ -8,7 +8,10 @@ interface HassEntity {
 }
 
 interface HassConnection {
-  subscribeMessage<T>(callback: (message: T) => void, message: Record<string, unknown>): Promise<() => void>;
+  subscribeMessage<T>(
+    callback: (message: T) => void,
+    message: Record<string, unknown>,
+  ): Promise<() => void | Promise<void>>;
 }
 
 interface HomeAssistant {
@@ -123,6 +126,14 @@ const DOMAIN_ICONS: Record<string, string> = {
   vacuum: "mdi:robot-vacuum",
 };
 
+function releaseSubscription(unsubscribe: () => void | Promise<void>): void {
+  try {
+    void Promise.resolve(unsubscribe()).catch(() => undefined);
+  } catch {
+    // The socket may already be gone.
+  }
+}
+
 function errorMessage(error: unknown): string {
   if (typeof error === "string") return error;
   if (error !== null && typeof error === "object") {
@@ -200,9 +211,11 @@ class McpGuardPanel extends LitElement {
   private _loadRequested = false;
   private _seq = 0;
   private _liveGeneration = 0;
-  private _liveSub: Promise<() => void> | undefined;
-  private _liveUnsub: (() => void) | undefined;
+  private _liveSub: Promise<() => void | Promise<void>> | undefined;
+  private _liveUnsub: (() => void | Promise<void>) | undefined;
   private _liveTimer: number | undefined;
+  private _liveRetryTimer: number | undefined;
+  private _liveReloadPending = false;
 
   constructor() {
     super();
@@ -243,18 +256,10 @@ class McpGuardPanel extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this._connected = false;
-    this._liveGeneration++;
     window.removeEventListener("popstate", this._onLocation);
     window.removeEventListener("location-changed", this._onLocation);
-    if (this._liveTimer !== undefined) {
-      window.clearTimeout(this._liveTimer);
-      this._liveTimer = undefined;
-    }
-    if (this._liveUnsub) {
-      this._liveUnsub();
-      this._liveUnsub = undefined;
-    }
-    this._liveSub = undefined;
+    this._dropLiveSubscription();
+    this._liveReloadPending = false;
     this._loadRequested = false;
     this._seq++;
     this._loading = false;
@@ -276,6 +281,7 @@ class McpGuardPanel extends LitElement {
     if (tab !== this._tab) {
       this._tab = tab;
       this._actionError = "";
+      this._preview = undefined;
       if (this.hass) void this._load(true);
     }
   };
@@ -299,6 +305,8 @@ class McpGuardPanel extends LitElement {
     const tab = this._tabFromLocation();
     if (tab !== this._tab) {
       this._tab = tab;
+      this._actionError = "";
+      this._preview = undefined;
       if (this.hass) void this._load(true);
     }
   }
@@ -311,7 +319,14 @@ class McpGuardPanel extends LitElement {
     this._preview = undefined;
     const path = tab === "connections" ? "/mcpguard/connections" : `/mcpguard/${tab}`;
     if (window.location.pathname !== path) {
-      window.history.pushState(null, "", path);
+      // Keep HA's history bookkeeping so its back navigation and dialog state
+      // continue to work after our tab changes.
+      const current = window.history.state;
+      const state =
+        current && typeof current === "object"
+          ? { ...current, from: window.location.pathname }
+          : { from: window.location.pathname };
+      window.history.pushState(state, "", path);
       window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
     }
     if (this.hass) void this._load(true);
@@ -323,29 +338,83 @@ class McpGuardPanel extends LitElement {
     void this._load(true);
   }
 
+  private _clearLiveTimers(): void {
+    if (this._liveTimer !== undefined) {
+      window.clearTimeout(this._liveTimer);
+      this._liveTimer = undefined;
+    }
+    if (this._liveRetryTimer !== undefined) {
+      window.clearTimeout(this._liveRetryTimer);
+      this._liveRetryTimer = undefined;
+    }
+  }
+
+  private _dropLiveSubscription(): void {
+    this._liveGeneration++;
+    this._clearLiveTimers();
+    const unsubscribe = this._liveUnsub;
+    this._liveUnsub = undefined;
+    this._liveSub = undefined;
+    if (unsubscribe) releaseSubscription(unsubscribe);
+  }
+
   private _subscribeLive(): void {
     if (!this._connected || !this.hass || this._liveSub !== undefined) return;
+    if (this._liveRetryTimer !== undefined) {
+      window.clearTimeout(this._liveRetryTimer);
+      this._liveRetryTimer = undefined;
+    }
     const generation = ++this._liveGeneration;
+    let request: Promise<() => void | Promise<void>>;
     try {
-      this._liveSub = this.hass.connection.subscribeMessage<Record<string, unknown>>(
-        () => this._scheduleRefresh(),
+      request = this.hass.connection.subscribeMessage<Record<string, unknown>>(
+        (event) => this._onLiveEvent(event),
         { type: "mcpguard/subscribe" },
       );
     } catch {
-      this._liveSub = undefined;
+      this._scheduleLiveRetry();
       return;
     }
-    this._liveSub
+    this._liveSub = request;
+    request
       .then((unsubscribe) => {
         if (!this._connected || generation !== this._liveGeneration) {
-          unsubscribe();
+          releaseSubscription(unsubscribe);
           return;
         }
         this._liveUnsub = unsubscribe;
+        if (this._liveReloadPending) {
+          this._liveReloadPending = false;
+          void this._load(false);
+        }
       })
       .catch(() => {
-        if (generation === this._liveGeneration) this._liveSub = undefined;
+        if (generation === this._liveGeneration) {
+          this._liveSub = undefined;
+          this._scheduleLiveRetry();
+        }
       });
+  }
+
+  private _scheduleLiveRetry(delay = 3000): void {
+    if (!this._connected || this._liveRetryTimer !== undefined) return;
+    this._liveRetryTimer = window.setTimeout(() => {
+      this._liveRetryTimer = undefined;
+      this._subscribeLive();
+    }, delay);
+  }
+
+  private _onLiveEvent(event: Record<string, unknown>): void {
+    if (!this._connected) return;
+    if (event?.kind === "reload") {
+      // The integration reloaded and dropped our server-side subscription:
+      // reconnect once the new runtime has loaded.
+      this._liveReloadPending = true;
+      this._dropLiveSubscription();
+      this._scheduleLiveRetry(500);
+      return;
+    }
+    this._scheduleRefresh();
   }
 
   private _scheduleRefresh(): void {
@@ -376,7 +445,7 @@ class McpGuardPanel extends LitElement {
   }
 
   private async _load(showSpinner: boolean): Promise<void> {
-    if (!this.hass) return;
+    if (!this.hass || !this._connected) return;
     const hass = this.hass;
     const seq = ++this._seq;
     if (showSpinner) {
@@ -440,7 +509,7 @@ class McpGuardPanel extends LitElement {
   private async _decideRequest(request: ConnectionRequest, decision: "approve" | "reject"): Promise<void> {
     if (!this.hass || this._busy) return;
     this._actionError = "";
-    this._busy = request.id;
+    this._busy = `${decision}:${request.id}`;
     try {
       await this.hass.callWS({
         type: "mcpguard/connections/requests/decide",
@@ -549,6 +618,7 @@ class McpGuardPanel extends LitElement {
 
   private async _copyToken(): Promise<void> {
     if (!this._createdToken) return;
+    this._createError = "";
     try {
       await navigator.clipboard.writeText(this._createdToken);
       this._copied = true;
@@ -671,13 +741,36 @@ class McpGuardPanel extends LitElement {
     );
   }
 
+  private _onTabKeydown = (event: KeyboardEvent): void => {
+    const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    const tabs: TabId[] = ["connections", "activity", "permissions"];
+    let index = tabs.indexOf(this._tab);
+    if (event.key === "Home") {
+      index = 0;
+    } else if (event.key === "End") {
+      index = tabs.length - 1;
+    } else {
+      index = (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    }
+    const next = tabs[index];
+    this._navigate(next);
+    void this.updateComplete.then(() => {
+      this.renderRoot.querySelector<HTMLElement>(`#tab-${next}`)?.focus();
+    });
+  };
+
   private _renderTab(tab: TabId, label: string) {
     const active = this._tab === tab;
     return html`
       <button
+        id="tab-${tab}"
         class="tab ${active ? "active" : ""}"
         role="tab"
         aria-selected=${active ? "true" : "false"}
+        aria-controls="${tab}-panel"
+        tabindex=${active ? "0" : "-1"}
         @click=${() => this._navigate(tab)}
       >
         ${label}
@@ -696,7 +789,9 @@ class McpGuardPanel extends LitElement {
   }
 
   private _renderRequestRow(request: ConnectionRequest) {
-    const busy = this._busy === request.id;
+    const approving = this._busy === `approve:${request.id}`;
+    const rejecting = this._busy === `reject:${request.id}`;
+    const busy = Boolean(this._busy);
     return html`
       <div class="row">
         <div class="icon-tile ask">
@@ -713,13 +808,18 @@ class McpGuardPanel extends LitElement {
           </div>
         </div>
         <div class="row-actions">
-          <ha-button appearance="outlined" ?disabled=${busy} @click=${() => void this._decideRequest(request, "reject")}>
+          <ha-button
+            appearance="outlined"
+            ?loading=${rejecting}
+            ?disabled=${busy}
+            @click=${() => void this._decideRequest(request, "reject")}
+          >
             Reject
           </ha-button>
           <ha-button
             appearance="filled"
             variant="brand"
-            ?loading=${busy}
+            ?loading=${approving}
             ?disabled=${busy}
             @click=${() => void this._decideRequest(request, "approve")}
           >
@@ -732,11 +832,12 @@ class McpGuardPanel extends LitElement {
 
   private _renderConnectionRow(connection: ConnectionInfo) {
     const isStatic = connection.kind === "static";
-    const busy = this._busy === connection.id;
+    const busy = Boolean(this._busy);
     const meta: string[] = [
       connection.last_used_at ? `Last used ${this._relativeTime(connection.last_used_at)}` : "Never used",
       `Created ${this._formatDate(connection.created_at)}`,
     ];
+    if (connection.last_ip) meta.push(`Last IP ${connection.last_ip}`);
     if (isStatic) meta.push("No approval prompts");
     const profileOptions: SelectOption[] = this._profiles.map((profile) => ({
       value: profile.name,
@@ -765,7 +866,12 @@ class McpGuardPanel extends LitElement {
             .disabled=${busy || profileOptions.length === 0}
             @selected=${(event: SelectEvent) => void this._changeProfile(connection, event)}
           ></ha-select>
-          <ha-button appearance="plain" variant="danger" ?disabled=${busy} @click=${() => this._openRevoke(connection)}>
+          <ha-button
+            appearance="plain"
+            variant="danger"
+            ?disabled=${busy}
+            @click=${() => this._openRevoke(connection)}
+          >
             Revoke
           </ha-button>
         </div>
@@ -800,7 +906,11 @@ class McpGuardPanel extends LitElement {
                   : `${this._connections.length} active ${this._connections.length === 1 ? "connection" : "connections"}`}
               </p>
             </div>
-            <ha-button appearance="outlined" ?disabled=${noAsk.length === 0} @click=${this._openCreate}>
+            <ha-button
+              appearance="outlined"
+              ?disabled=${noAsk.length === 0 || Boolean(this._busy)}
+              @click=${this._openCreate}
+            >
               <ha-icon slot="start" icon="mdi:plus"></ha-icon>
               Create static token
             </ha-button>
@@ -877,11 +987,13 @@ class McpGuardPanel extends LitElement {
           </div>
           <div class="card-body">
             ${this._records.length === 0
-              ? this._renderEmpty(
-                  "mdi:history",
-                  "No activity yet",
-                  "Tool calls and connection events will appear here.",
-                )
+              ? this._decisionFilter !== "all"
+                ? this._renderEmpty("mdi:filter-variant", "No matching activity", "Try another decision filter.")
+                : this._renderEmpty(
+                    "mdi:history",
+                    "No activity yet",
+                    "Tool calls and connection events will appear here.",
+                  )
               : this._records.map((record) => this._renderActivityRecord(record))}
           </div>
         </ha-card>
@@ -1031,7 +1143,7 @@ class McpGuardPanel extends LitElement {
     if (!target) return nothing;
     const busy = this._busy === "revoke";
     return html`
-      <ha-dialog open header-title="Revoke connection?" @closed=${this._closeRevoke}>
+      <ha-dialog open header-title="Revoke connection?" ?prevent-scrim-close=${busy} @closed=${this._closeRevoke}>
         <div class="dialog-body">
           <p class="dialog-text">
             Revoke access for <strong>${target.client_name}</strong>? Its tokens stop working immediately.
@@ -1066,7 +1178,7 @@ class McpGuardPanel extends LitElement {
       <ha-dialog
         open
         header-title=${created ? "Static token created" : "Create static token"}
-        ?prevent-scrim-close=${created}
+        ?prevent-scrim-close=${created || this._creating}
         @closed=${this._closeCreate}
       >
         <div class="dialog-body">
@@ -1090,9 +1202,19 @@ class McpGuardPanel extends LitElement {
                     type="text"
                     maxlength="64"
                     placeholder="e.g. Nightly automation"
+                    autocomplete="off"
+                    spellcheck="false"
+                    autofocus
                     .value=${this._createName}
                     @input=${(event: Event) => {
                       this._createName = (event.target as HTMLInputElement).value;
+                      if (this._createError) this._createError = "";
+                    }}
+                    @keydown=${(event: KeyboardEvent) => {
+                      if (event.key === "Enter" && !this._creating) {
+                        event.preventDefault();
+                        void this._confirmCreate();
+                      }
                     }}
                   />
                 </div>
@@ -1110,8 +1232,8 @@ class McpGuardPanel extends LitElement {
                     }}
                   ></ha-select>
                 </div>
-                ${this._createError ? html`<ha-alert alert-type="error">${this._createError}</ha-alert>` : nothing}
               `}
+          ${this._createError ? html`<ha-alert alert-type="error">${this._createError}</ha-alert>` : nothing}
         </div>
         <div slot="footer" class="dialog-actions">
           ${created
@@ -1147,6 +1269,15 @@ class McpGuardPanel extends LitElement {
     return this._renderPermissions();
   }
 
+  private _renderTabPanel() {
+    const tab = this._tab;
+    return html`
+      <div id="${tab}-panel" class="tab-panel" role="tabpanel" aria-labelledby="tab-${tab}">
+        ${this._renderContent()}
+      </div>
+    `;
+  }
+
   protected override render() {
     return html`
       <div class="page">
@@ -1158,24 +1289,43 @@ class McpGuardPanel extends LitElement {
             </div>
             <p class="subtitle">AI access, approvals and activity for Home Assistant</p>
           </div>
-          <ha-icon-button
-            .label=${"Refresh"}
-            title="Refresh"
-            ?disabled=${this._loading}
-            @click=${() => void this._load(true)}
-          >
+          <ha-icon-button .label=${"Refresh"} ?disabled=${this._loading} @click=${() => void this._load(true)}>
             <ha-icon icon="mdi:refresh"></ha-icon>
           </ha-icon-button>
         </div>
-        <nav class="tabs" role="tablist" aria-label="MCP Guard sections">
+        <nav
+          class="tabs"
+          role="tablist"
+          aria-label="MCP Guard sections"
+          aria-orientation="horizontal"
+          @keydown=${this._onTabKeydown}
+        >
           ${this._renderTab("connections", "Connections")} ${this._renderTab("activity", "Activity")}
           ${this._renderTab("permissions", "Permissions")}
         </nav>
         ${this._actionError
-          ? html`<ha-alert alert-type="error" class="page-alert">${this._actionError}</ha-alert>`
+          ? html`<ha-alert
+              alert-type="error"
+              class="page-alert"
+              dismissable
+              @alert-dismissed-clicked=${() => {
+                this._actionError = "";
+              }}
+              >${this._actionError}</ha-alert
+            >`
           : nothing}
-        ${this._loadError ? html`<ha-alert alert-type="error" class="page-alert">${this._loadError}</ha-alert>` : nothing}
-        ${this._renderContent()} ${this._renderRevokeDialog()} ${this._renderCreateDialog()}
+        ${this._loadError
+          ? html`<ha-alert
+              alert-type="error"
+              class="page-alert"
+              dismissable
+              @alert-dismissed-clicked=${() => {
+                this._loadError = "";
+              }}
+              >${this._loadError}</ha-alert
+            >`
+          : nothing}
+        ${this._renderTabPanel()} ${this._renderRevokeDialog()} ${this._renderCreateDialog()}
       </div>
     `;
   }

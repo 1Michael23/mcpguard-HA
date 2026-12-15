@@ -101,7 +101,7 @@ OPTIONS = vol.Schema(
         vol.Required(CONF_PROFILES): vol.All(
             vol.Schema({vol.Match(r"^[a-z][a-z0-9_]{0,31}$"): PROFILE}), vol.Length(min=1)
         ),
-        vol.Required(CONF_LABELS): vol.Schema({str: str}),
+        vol.Required(CONF_LABELS): vol.Schema({str: vol.All(str, vol.Length(min=1, max=255))}),
         vol.Optional(CONF_LIMITS, default=dict): vol.Schema(
             {
                 vol.Optional("entities_per_call", default=10): vol.All(int, vol.Range(1, 50)),
@@ -171,11 +171,15 @@ def parse_policy(options: dict[str, Any]) -> Policy:
     for name in opts[CONF_PROFILES]:
         raw = _resolve_inherit(opts[CONF_PROFILES], name)
         tools = raw.get("tools")
+        scripts = tuple(ScriptRule(s["entity_id"], Tier[s["tier"].upper()]) for s in raw.get("scripts", []))
+        script_ids = [rule.entity_id for rule in scripts]
+        if len(script_ids) != len(set(script_ids)):
+            raise PolicyError(f"duplicate script in profile {name!r}")
         profiles[name] = Profile(
             name=name,
             read=_verb(raw.get("read")),
             control=_verb(raw.get("control")),
-            scripts=tuple(ScriptRule(s["entity_id"], Tier[s["tier"].upper()]) for s in raw.get("scripts", [])),
+            scripts=scripts,
             tools=frozenset(tools) if tools is not None else None,
             ask_tier=raw.get("ask_tier", True),
         )

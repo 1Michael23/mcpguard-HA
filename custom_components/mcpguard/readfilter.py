@@ -68,10 +68,10 @@ def sanitize_text(value: Any, limit: int = MAX_NAME) -> str:
     out = []
     for ch in text:
         cat = unicodedata.category(ch)
-        if ch in "\r\n\t":
+        if ch in "\r\n\t" or cat in ("Zl", "Zp"):
             out.append(" ")
-        elif cat in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp"):
-            continue  # control, format (incl. zero-width), private use, surrogates, separators
+        elif cat in ("Cc", "Cf", "Co", "Cs"):
+            continue  # control, format (incl. zero-width), private use, surrogates
         else:
             out.append(ch)
     return re.sub(r"\s+", " ", "".join(out)).strip()[:limit]

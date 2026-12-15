@@ -184,6 +184,15 @@ async def test_sensors_track_pending_decisions_and_calls(
     assert last.state == "approved"
     assert last.attributes["proposal_id"] == "p_test"
 
+    # A test prompt is not a pending proposal; an open proposal is.
+    rt = hass.data[DOMAIN]
+    await rt.broker.create("test", "Title", "Message", ttl=60)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.mcpguard_pending").state == "0"
+    await rt.broker.create("proposal", "Title", "Message", ttl=60)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.mcpguard_pending").state == "1"
+
 
 # ---- §14.8 diagnostics -----------------------------------------------------------------
 
@@ -208,6 +217,19 @@ async def test_diagnostics_redacts_secrets(
     await hass.async_block_till_done()
 
     rt = hass.data[DOMAIN]
+    request = next(iter(rt.requests.values()))
+    rt.audit.event(
+        "tool_call",
+        tool="control",
+        decision="ask",
+        args={"entity_id": "light.office_lamp", "note": f"token {tokens['access_token']}"},
+        detail={
+            "friendly_name": "Office Lamp",
+            "words": request.words,
+            "note": f"Bearer {tokens['access_token']}",
+            "ip": "203.0.113.7",
+        },
+    )
     diagnostics = await async_get_config_entry_diagnostics(hass, guard)
     dumped = json.dumps(diagnostics, default=str)
     assert diagnostics["entry"]["options"]
@@ -217,6 +239,8 @@ async def test_diagnostics_redacts_secrets(
     assert diagnostics["recent_decisions"]
     assert "**REDACTED**" in dumped
     assert "127.0.0.1" not in dumped
+    assert "203.0.113.7" not in dumped
+    assert "Office Lamp" not in dumped
     assert "light.office_lamp" not in dumped
     assert tokens["access_token"] not in dumped
     for token_hash in rt.store.tokens:

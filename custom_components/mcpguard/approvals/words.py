@@ -28,7 +28,10 @@ WORDS: tuple[str, ...] = tuple(
     """.split()
 )
 
-assert len(WORDS) == 256 and len(set(WORDS)) == 256, len(WORDS)
+if len(WORDS) != 256 or len(set(WORDS)) != 256:
+    raise RuntimeError(f"the word list must contain 256 unique words, got {len(WORDS)}/{len(set(WORDS))}")
+if not all(word.isascii() and word.isalpha() and word.islower() for word in WORDS):
+    raise RuntimeError("every word list entry must be lowercase ASCII letters")
 
 
 def code_words() -> str:

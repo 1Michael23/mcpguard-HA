@@ -121,7 +121,8 @@ class Runtime:
 
     @property
     def base_url(self) -> str:
-        return str(self.entry.data[CONF_EXTERNAL_URL]).rstrip("/")
+        value = self.entry.data.get(CONF_EXTERNAL_URL)
+        return value.strip().rstrip("/") if isinstance(value, str) else ""
 
     @property
     def issuer(self) -> str:
@@ -139,7 +140,16 @@ class Runtime:
 
     def clients(self) -> dict[str, dict[str, str]]:
         """Allowlisted client IDs → {name, profile} (§7.4)."""
-        return {**DEFAULT_CLIENTS, **self.entry.options.get(CONF_CLIENTS, {})}
+        raw = self.entry.options.get(CONF_CLIENTS, {})
+        extra: dict[str, dict[str, str]] = {}
+        if isinstance(raw, dict):
+            for client_id, config in raw.items():
+                if not isinstance(client_id, str) or not isinstance(config, dict):
+                    continue
+                name, profile = config.get("name"), config.get("profile")
+                if isinstance(name, str) and name and isinstance(profile, str) and profile:
+                    extra[client_id] = {"name": name, "profile": profile}
+        return {**DEFAULT_CLIENTS, **extra}
 
     def profile(self, name: str) -> Profile | None:
         if self.policy is None:

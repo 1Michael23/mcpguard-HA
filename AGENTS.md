@@ -132,7 +132,7 @@ before running a real-instance test of `mcpguard`.
 ## Current state and gotchas
 
 - `STATUS.md` is authoritative for milestone progress. At last update: M0 done;
-  M1 backend and panel v1 done (153 tests passing; strict mypy clean), real-instance
+  M1 backend and panel v1 done (234 tests passing; strict mypy clean), real-instance
   acceptance test outstanding. Next up: real-instance test, open storage decision,
   hypothesis/property tests, README/SECURITY/CHANGELOG/LICENSE, then M2 and M3.
 - Connection requests and the CIMD cache are currently **in memory**, not in

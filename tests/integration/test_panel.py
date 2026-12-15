@@ -4,18 +4,34 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.components import frontend
 from homeassistant.core import HomeAssistant
 
 from custom_components.mcpguard import panel
-from custom_components.mcpguard.const import CLAUDE_CHAT_CIMD, CLAUDE_CODE_CIMD, DOMAIN
+from custom_components.mcpguard.const import (
+    AUTHORIZE,
+    AUTHORIZE_STATUS,
+    CLAUDE_CALLBACK,
+    CLAUDE_CHAT_CIMD,
+    CLAUDE_CODE_CIMD,
+    DOMAIN,
+)
+
+from ..conftest import challenge, started
 
 
 async def _ws_command(ws: Any, payload: dict[str, Any]) -> dict[str, Any]:
     await ws.send_json_auto_id(payload)
     return await ws.receive_json()
+
+
+async def _non_admin_ws(hass: HomeAssistant, hass_ws_client: Any, hass_read_only_user: Any) -> Any:
+    refresh = await hass.auth.async_create_refresh_token(hass_read_only_user, "panel-test")
+    token = hass.auth.async_create_access_token(refresh)
+    return await hass_ws_client(hass, access_token=token)
 
 
 async def test_panel_registered_as_admin_custom_panel(hass: HomeAssistant, guard: MockConfigEntry) -> None:
@@ -42,13 +58,72 @@ async def test_panel_asset_served_and_removed_on_unload(
     assert resp.headers["Content-Type"].startswith("text/javascript")
     assert resp.headers["Cache-Control"] == "no-cache"
     assert resp.headers["X-Content-Type-Options"] == "nosniff"
+    assert resp.headers["ETag"]
     assert "mcpguard-panel" in await resp.text()
+
+    cached = await client.get(panel.PANEL_JS_PATH, headers={"If-None-Match": resp.headers["ETag"]})
+    assert cached.status == 304
+    assert await cached.text() == ""
+    stale = await client.get(panel.PANEL_JS_PATH, headers={"If-None-Match": '"stale"'})
+    assert stale.status == 200
 
     assert await hass.config_entries.async_unload(guard.entry_id)
     await hass.async_block_till_done()
     assert panel.PANEL_URL not in hass.data[frontend.DATA_PANELS]
+    assert DOMAIN not in hass.data
     missing = await client.get(panel.PANEL_JS_PATH)
     assert missing.status == 404
+
+
+async def test_panel_asset_missing_file_returns_404(
+    hass: HomeAssistant, guard: MockConfigEntry, client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setattr(panel, "PANEL_ASSET", tmp_path / "missing.js")
+    resp = await client.get(panel.PANEL_JS_PATH)
+    assert resp.status == 404
+    assert resp.headers["Cache-Control"] == "no-cache"
+
+
+async def test_panel_bundle_is_self_contained(client: Any) -> None:
+    resp = await client.get(panel.PANEL_JS_PATH)
+    body = await resp.text()
+    assert "http://" not in body
+    assert "https://" not in body
+    assert "fetch(" not in body
+    assert "unsafeHTML" not in body
+    assert "unsafeSVG" not in body
+
+
+async def test_panel_registration_survives_reload(hass: HomeAssistant, guard: MockConfigEntry, client: Any) -> None:
+    assert await hass.config_entries.async_reload(guard.entry_id)
+    await hass.async_block_till_done()
+    entry = hass.data[frontend.DATA_PANELS][panel.PANEL_URL]
+    assert entry.require_admin is True
+    assert entry.config["_panel_custom"]["module_url"] == panel.PANEL_JS_PATH
+    resp = await client.get(panel.PANEL_JS_PATH)
+    assert resp.status == 200
+
+
+async def test_panel_commands_require_admin(
+    hass: HomeAssistant, guard: MockConfigEntry, hass_ws_client: Any, hass_read_only_user: Any
+) -> None:
+    ws = await _non_admin_ws(hass, hass_ws_client, hass_read_only_user)
+    commands: list[dict[str, Any]] = [
+        {"type": f"{DOMAIN}/profiles/list"},
+        {"type": f"{DOMAIN}/connections/list"},
+        {"type": f"{DOMAIN}/connections/revoke", "connection_id": "c_missing"},
+        {"type": f"{DOMAIN}/connections/set_profile", "connection_id": "c_missing", "profile": "claude_chat"},
+        {"type": f"{DOMAIN}/connections/requests/list"},
+        {"type": f"{DOMAIN}/connections/requests/decide", "request_id": "r_missing", "decision": "approve"},
+        {"type": f"{DOMAIN}/tokens/create_static", "name": "Bot", "profile": "log_agent"},
+        {"type": f"{DOMAIN}/audit/query"},
+        {"type": f"{DOMAIN}/policy/preview", "profile": "claude_chat"},
+        {"type": f"{DOMAIN}/subscribe"},
+    ]
+    for payload in commands:
+        result = await _ws_command(ws, payload)
+        assert result["success"] is False, payload
+        assert result["error"]["code"] == "unauthorized", payload
 
 
 async def test_profiles_list_and_invalid_policy(
@@ -71,12 +146,99 @@ async def test_profiles_list_and_invalid_policy(
     }
     assert clients[CLAUDE_CODE_CIMD]["profile"] == "claude_code"
 
+    unknown = await _ws_command(ws, {"type": f"{DOMAIN}/policy/preview", "profile": "missing"})
+    assert unknown["success"] is False
+    assert unknown["error"]["code"] == "invalid_profile"
+
     rt.policy = None
     rt.policy_error = "broken options"
     rejected = await _ws_command(ws, {"type": f"{DOMAIN}/profiles/list"})
     assert rejected["success"] is False
     assert rejected["error"]["code"] == "invalid_policy"
     assert "broken options" in rejected["error"]["message"]
+    preview = await _ws_command(ws, {"type": f"{DOMAIN}/policy/preview", "profile": "claude_chat"})
+    assert preview["success"] is False
+    assert preview["error"]["code"] == "invalid_policy"
+    assert "broken options" in preview["error"]["message"]
+
+
+async def test_static_token_name_is_trimmed_and_sanitized(
+    hass: HomeAssistant, guard: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    rt = hass.data[DOMAIN]
+    ws = await hass_ws_client(hass)
+    command = f"{DOMAIN}/tokens/create_static"
+    blank = await _ws_command(ws, {"type": command, "name": "   ", "profile": "log_agent"})
+    assert blank["success"] is False
+    assert blank["error"]["code"] == "invalid_name"
+    assert not any(c.kind == "static" for c in rt.store.connections.values())
+
+    created = await _ws_command(ws, {"type": command, "name": "  Nightly\nBot\u202e  ", "profile": "log_agent"})
+    assert created["success"] is True
+    conn = rt.store.connections[created["result"]["connection_id"]]
+    assert conn.client_name == "Nightly Bot"
+
+
+async def test_connections_list_and_revoke(hass: HomeAssistant, guard: MockConfigEntry, hass_ws_client: Any) -> None:
+    rt = hass.data[DOMAIN]
+    ws = await hass_ws_client(hass)
+    created = await _ws_command(ws, {"type": f"{DOMAIN}/tokens/create_static", "name": "Bot", "profile": "log_agent"})
+    conn_id = created["result"]["connection_id"]
+    listed = await _ws_command(ws, {"type": f"{DOMAIN}/connections/list"})
+    assert [c["id"] for c in listed["result"]["connections"]] == [conn_id]
+    assert "token" not in listed["result"]["connections"][0]
+
+    revoked = await _ws_command(ws, {"type": f"{DOMAIN}/connections/revoke", "connection_id": conn_id})
+    assert revoked["success"] is True
+    again = await _ws_command(ws, {"type": f"{DOMAIN}/connections/revoke", "connection_id": conn_id})
+    assert again["success"] is False
+    assert again["error"]["code"] == "not_found"
+    listed = await _ws_command(ws, {"type": f"{DOMAIN}/connections/list"})
+    assert listed["result"]["connections"] == []
+    assert any(r.event == "connection_revoked" and r.connection_id == conn_id for r in rt.audit.records)
+
+
+@pytest.mark.usefixtures("cimd")
+async def test_connection_request_decided_in_panel(
+    hass: HomeAssistant, guard: MockConfigEntry, client: Any, hass_ws_client: Any
+) -> None:
+    rt = hass.data[DOMAIN]
+    resp = await client.get(
+        AUTHORIZE,
+        params={
+            "response_type": "code",
+            "client_id": CLAUDE_CHAT_CIMD,
+            "redirect_uri": CLAUDE_CALLBACK,
+            "code_challenge": challenge(),
+            "code_challenge_method": "S256",
+            "state": "s",
+        },
+    )
+    assert resp.status == 200
+    request_id, cookie = await started(resp)
+    req = rt.requests[request_id]
+    ws = await hass_ws_client(hass)
+    listed = await _ws_command(ws, {"type": f"{DOMAIN}/connections/requests/list"})
+    assert [r["id"] for r in listed["result"]["requests"]] == [request_id]
+    assert listed["result"]["requests"][0]["words"] == req.words
+
+    decided = await _ws_command(
+        ws,
+        {"type": f"{DOMAIN}/connections/requests/decide", "request_id": request_id, "decision": "approve"},
+    )
+    assert decided["success"] is True
+    assert decided["result"]["status"] == "approved"
+    status = await client.get(AUTHORIZE_STATUS, params={"id": request_id}, headers=cookie)
+    assert (await status.json())["state"] == "approved"
+
+    again = await _ws_command(
+        ws,
+        {"type": f"{DOMAIN}/connections/requests/decide", "request_id": request_id, "decision": "reject"},
+    )
+    assert again["success"] is False
+    assert again["error"]["code"] == "not_found"
+    listed = await _ws_command(ws, {"type": f"{DOMAIN}/connections/requests/list"})
+    assert listed["result"]["requests"] == []
 
 
 async def test_subscribe_forwards_live_events(hass: HomeAssistant, guard: MockConfigEntry, hass_ws_client: Any) -> None:
@@ -116,3 +278,35 @@ async def test_subscribe_forwards_live_events(hass: HomeAssistant, guard: MockCo
     assert event["event"]["kind"] == "decision"
     assert event["event"]["proposal_id"] == "p_test"
     assert event["event"]["entities"] == ["light.kitchen"]
+
+    prompt = await rt.broker.create("test", "Title", "Message", ttl=60)
+    event = await ws.receive_json()
+    assert event["type"] == "event"
+    assert event["event"]["kind"] == "prompt"
+    assert event["event"]["prompt_id"] == prompt.id
+    assert event["event"]["state"] == "pending"
+
+
+async def test_subscribe_cleanup_on_unload_sends_reload(
+    hass: HomeAssistant, guard: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    rt = hass.data[DOMAIN]
+    audit_before = len(rt.audit._listeners)
+    broker_before = len(rt.broker._listeners)
+    ws = await hass_ws_client(hass)
+    sub = await _ws_command(ws, {"type": f"{DOMAIN}/subscribe"})
+    assert sub["success"] is True
+    assert len(rt.audit._listeners) == audit_before + 1
+    assert len(rt.broker._listeners) == broker_before + 1
+
+    assert await hass.config_entries.async_unload(guard.entry_id)
+    await hass.async_block_till_done()
+    event = await ws.receive_json()
+    assert event["type"] == "event"
+    assert event["event"] == {"kind": "reload"}
+    assert rt.audit._listeners == []
+    assert rt.broker._listeners == []
+
+    # The client can still acknowledge its subscription without an error.
+    unsub = await _ws_command(ws, {"type": "unsubscribe_events", "subscription": sub["id"]})
+    assert unsub["success"] is True

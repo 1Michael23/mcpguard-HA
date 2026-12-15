@@ -6,6 +6,7 @@ from datetime import time
 
 import pytest
 
+from custom_components.mcpguard.approvals.words import WORDS, code_words
 from custom_components.mcpguard.policy.engine import (
     CONTROL,
     READ,
@@ -20,6 +21,14 @@ from custom_components.mcpguard.policy.schema import (
     parse_policy,
     profile_tools,
 )
+from custom_components.mcpguard.readfilter import (
+    ALWAYS_DROPPED,
+    ATTRIBUTES,
+    filter_attributes,
+    sanitize_text,
+    state_value,
+)
+from custom_components.mcpguard.resolve import TargetError, normalise_entity_ids
 
 LABELS = {
     "ai_read": "ai_read",
@@ -153,6 +162,25 @@ def test_quiet_hours_turn_ask_into_deny() -> None:
     assert ev(policy, CONTROL, e("switch.a", "ai_ask"), now=time(6, 59)).reason == "quiet_hours"
     assert ev(policy, CONTROL, e("switch.a", "ai_ask"), now=time(7, 0)).tier is Tier.ASK
     assert ev(policy, CONTROL, e("light.a", "ai_control"), now=time(23, 0)).tier is Tier.ALLOW
+    assert ev(policy, CONTROL, e("light.a", "ai_control"), now=time(22, 30)).tier is Tier.ALLOW
+    assert ev(policy, CONTROL, e("light.a", "ai_control", "ai_ask"), now=time(22, 30)).reason == "quiet_hours"
+
+
+def test_quiet_hours_apply_to_entity_limit_asks() -> None:
+    opts = default_policy_options(LABELS)
+    opts["approvals"]["quiet_hours"] = {"start": "22:30", "end": "07:00"}
+    policy = parse_policy(opts)
+    ents = [e(f"light.l{i}", "ai_control") for i in range(11)]
+    d = ev(policy, CONTROL, *ents, now=time(23, 0))
+    assert (d.tier, d.reason, d.rule) == (Tier.DENY, "quiet_hours", "limit:entities_per_call")
+
+
+def test_is_visible_without_policy() -> None:
+    from custom_components.mcpguard.policy.engine import Profile
+
+    profile = Profile("x")
+    assert not is_visible(None, profile, e("light.a", "ai_read"))
+    assert not is_visible(None, profile, e("light.a"))
 
 
 def test_no_ask_tier_profile(policy) -> None:
@@ -249,6 +277,34 @@ def test_inheritance_cycle_rejected() -> None:
     opts["profiles"]["b"] = {"inherit": "a"}
     with pytest.raises(PolicyError, match="cycle"):
         parse_policy(opts)
+    opts = default_policy_options(LABELS)
+    opts["profiles"]["self"] = {"inherit": "self"}
+    with pytest.raises(PolicyError, match="cycle"):
+        parse_policy(opts)
+
+
+def test_inheritance_unknown_parent_rejected() -> None:
+    opts = default_policy_options(LABELS)
+    opts["profiles"]["child"] = {"inherit": "missing"}
+    with pytest.raises(PolicyError, match="unknown profile"):
+        parse_policy(opts)
+
+
+def test_duplicate_profile_scripts_rejected() -> None:
+    opts = default_policy_options(LABELS)
+    opts["profiles"]["claude_chat"]["scripts"] = [
+        {"entity_id": "script.cool", "tier": "allow"},
+        {"entity_id": "script.cool", "tier": "ask"},
+    ]
+    with pytest.raises(PolicyError, match="duplicate script"):
+        parse_policy(opts)
+
+
+def test_empty_label_id_rejected() -> None:
+    opts = default_policy_options(LABELS)
+    opts["labels"]["ai_read"] = ""
+    with pytest.raises(PolicyError):
+        parse_policy(opts)
 
 
 @pytest.mark.parametrize("bad", ["22:30:00", "22:30:00.000", "7:00", "24:00", "22:60", "2230", " 22:30", "22:30Z"])
@@ -290,3 +346,108 @@ def test_profile_tools(policy) -> None:
     assert "get_logs" not in profile_tools(policy.profiles["claude_chat"])
     log = profile_tools(policy.profiles["log_agent"])
     assert "get_logs" in log and "control" not in log and "get_proposal" not in log
+
+
+# ---- §11.2 target normalisation ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [""],
+        ["light.a", ""],
+        ["light.a,"],
+        [",light.a"],
+        [" , "],
+        ["light." + "a" * 300],
+    ],
+)
+def test_normalise_rejects_empty_segments_and_overlong_ids(value: list[str]) -> None:
+    with pytest.raises(TargetError):
+        normalise_entity_ids(value)
+
+
+def test_normalise_strips_whitespace_and_splits_commas() -> None:
+    assert normalise_entity_ids([" LIGHT.A , light.b ", "LIGHT.C"]) == ["light.a", "light.b", "light.c"]
+
+
+# ---- §12 read filter ---------------------------------------------------------------------
+
+
+def test_attribute_allowlists_match_spec() -> None:
+    assert ATTRIBUTES["light"] == frozenset(
+        {
+            "brightness",
+            "color_temp_kelvin",
+            "min_color_temp_kelvin",
+            "max_color_temp_kelvin",
+            "supported_color_modes",
+            "color_mode",
+        }
+    )
+    assert ATTRIBUTES["switch"] == frozenset()
+    assert ATTRIBUTES["fan"] == frozenset({"percentage", "preset_mode"})
+    assert ATTRIBUTES["climate"] == frozenset(
+        {
+            "current_temperature",
+            "temperature",
+            "target_temp_high",
+            "target_temp_low",
+            "hvac_mode",
+            "hvac_modes",
+            "hvac_action",
+            "fan_mode",
+            "fan_modes",
+            "min_temp",
+            "max_temp",
+        }
+    )
+    assert ATTRIBUTES["humidifier"] == frozenset(
+        {"humidity", "current_humidity", "min_humidity", "max_humidity", "mode"}
+    )
+    assert ATTRIBUTES["sensor"] == frozenset({"unit_of_measurement", "device_class", "state_class"})
+    assert ATTRIBUTES["binary_sensor"] == frozenset({"device_class"})
+    assert "vacuum" not in ATTRIBUTES
+
+
+def test_always_dropped_attributes_are_never_returned() -> None:
+    attrs = {key: "secret" for key in ALWAYS_DROPPED}
+    attrs["brightness"] = 10
+    assert filter_attributes("light", attrs) == {"brightness": 10}
+    assert filter_attributes("sensor", {"unit_of_measurement": "C", **attrs}) == {"unit_of_measurement": "C"}
+
+
+def test_sanitize_strips_all_bidi_zero_width_and_control_chars() -> None:
+    dirty = "a\u202ab\u202ec\u2066d\u2069e\u200ff\u061cg\u200bh\u2060i\u00adjk\x00l\x07m\nn"
+    assert sanitize_text(dirty) == "abcdefghijklm n"
+    # Line separators and other whitespace are removed/collapsed too.
+    assert sanitize_text("x\u2028y\u2029z\u00a0w") == "x y z w"
+    assert state_value("ok\u202e\nforged") == "ok forged"
+
+
+def test_attribute_values_are_sanitized_and_bounded() -> None:
+    attrs = {
+        "supported_color_modes": ["onoff", "color_temp\u202e"],
+        "brightness": "12\u200b3",
+        "color_temp_kelvin": 2700,
+    }
+    assert filter_attributes("light", attrs) == {
+        "supported_color_modes": ["onoff", "color_temp"],
+        "brightness": "123",
+        "color_temp_kelvin": 2700,
+    }
+    many = list(range(100))
+    assert filter_attributes("light", {"supported_color_modes": many}) == {"supported_color_modes": list(range(50))}
+
+
+# ---- §7.6 two-word codes -----------------------------------------------------------------
+
+
+def test_words_list_is_256_unique_lowercase_words() -> None:
+    assert len(WORDS) == 256
+    assert len(set(WORDS)) == 256
+    assert len(WORDS) ** 2 == 65536
+    assert all(word.isascii() and word.isalpha() and word.islower() for word in WORDS)
+    for _ in range(50):
+        first, second = code_words().split(" ")
+        assert first in WORDS and second in WORDS

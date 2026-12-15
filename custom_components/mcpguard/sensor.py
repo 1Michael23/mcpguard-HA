@@ -42,7 +42,7 @@ def _decision_bucket(rec: AuditRecord) -> str:
 
 def _pending_count(rt: Runtime) -> int:
     requests = sum(1 for request in rt.requests.values() if request.status == "pending")
-    proposals = sum(1 for prompt in rt.broker.prompts.values() if prompt.open and prompt.kind != "connect")
+    proposals = sum(1 for prompt in rt.broker.prompts.values() if prompt.open and prompt.kind == "proposal")
     return requests + proposals
 
 
@@ -72,12 +72,17 @@ def _calls_today(rt: Runtime) -> tuple[int, dict[str, Any]]:
 
 class _McpGuardSensor(SensorEntity, RestoreEntity):
     _attr_has_entity_name = True
+    _attr_should_poll = False
 
     def __init__(self, entry: ConfigEntry[Runtime], key: str) -> None:
         self._rt = entry.runtime_data
+        self._key = key
         self._attr_unique_id = f"{entry.entry_id}_{key}"
         self._attr_translation_key = key
-        self.entity_id = f"sensor.{DOMAIN}_{key}"
+
+    @property
+    def suggested_object_id(self) -> str:
+        return f"{DOMAIN}_{self._key}"
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -176,11 +181,20 @@ class CallsTodaySensor(_McpGuardSensor):
 
     def __init__(self, entry: ConfigEntry[Runtime]) -> None:
         super().__init__(entry, "calls_today")
-        self._attr_native_value, self._attr_extra_state_attributes = _calls_today(self._rt)
+        self._restore_total = 0
+        self._restore_by_decision: dict[str, int] = {}
+        self._attr_native_value, self._attr_extra_state_attributes = self._computed()
+
+    def _computed(self) -> tuple[int, dict[str, Any]]:
+        total, attrs = _calls_today(self._rt)
+        counts = dict(attrs["by_decision"])
+        for decision, value in self._restore_by_decision.items():
+            counts[decision] = counts.get(decision, 0) + value
+        return total + self._restore_total, {"by_decision": counts}
 
     @callback
     def _refresh(self) -> None:
-        self._attr_native_value, self._attr_extra_state_attributes = _calls_today(self._rt)
+        self._attr_native_value, self._attr_extra_state_attributes = self._computed()
         self.async_write_ha_state()
 
     @callback
@@ -190,6 +204,8 @@ class CallsTodaySensor(_McpGuardSensor):
 
     @callback
     def _on_midnight(self, _now: datetime) -> None:
+        self._restore_total = 0
+        self._restore_by_decision = {}
         self._refresh()
 
     async def async_added_to_hass(self) -> None:
@@ -205,14 +221,15 @@ class CallsTodaySensor(_McpGuardSensor):
             ):
                 try:
                     restored = int(float(last.state))
-                except ValueError:
+                except (TypeError, ValueError):
                     restored = None
                 if restored is not None and restored >= 0:
-                    self._attr_native_value = restored
+                    self._restore_total = restored
                     attrs = last.attributes.get("by_decision")
                     if isinstance(attrs, dict):
-                        self._attr_extra_state_attributes = {
-                            "by_decision": {
-                                str(key): int(value) for key, value in attrs.items() if isinstance(value, (int, float))
-                            }
+                        self._restore_by_decision = {
+                            str(key): int(value)
+                            for key, value in attrs.items()
+                            if isinstance(value, (int, float)) and not isinstance(value, bool)
                         }
+                    self._attr_native_value, self._attr_extra_state_attributes = self._computed()
