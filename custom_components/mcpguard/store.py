@@ -170,6 +170,12 @@ class TokenStore:
 
     # ---- connections and tokens -------------------------------------------------
 
+    def _fire_connection_event(self, conn: Connection, change: str) -> None:
+        self.hass.bus.async_fire(
+            f"{DOMAIN}_connection",
+            {"connection_id": conn.id, "client": conn.client_name, "change": change},
+        )
+
     async def create_connection(
         self, *, client_id: str, client_name: str, profile: str, kind: str, approved_by: str | None
     ) -> Connection:
@@ -183,6 +189,7 @@ class TokenStore:
             approved_by=approved_by,
         )
         self.connections[conn.id] = conn
+        self._fire_connection_event(conn, "created")
         return conn
 
     async def issue_pair(self, conn: Connection) -> Issued:
@@ -199,6 +206,13 @@ class TokenStore:
         await self.async_save()
         return value
 
+    def refresh_family(self, value: str) -> str | None:
+        """Connection ID (refresh family) for a refresh token, without mutating it."""
+        found = self._find(value, "refresh")
+        if found is None:
+            return None
+        return found[1].connection_id
+
     async def refresh(self, value: str, client_id: str) -> tuple[Connection, Issued] | str:
         """Rotate. Returns the connection and new pair, or an error string.
 
@@ -214,17 +228,29 @@ class TokenStore:
         if conn.client_id != client_id:
             return "client_mismatch"
         if rec.used:
-            await self.revoke_connection(conn.id)
+            if await self.revoke_connection(conn.id):
+                self._fire_connection_event(conn, "revoked")
             return "reuse"
         rec.used = True  # kept until expiry so that reuse is detectable
         return conn, await self.issue_pair(conn)
 
-    async def revoke_token(self, value: str) -> bool:
-        """RFC 7009: revoking an access or refresh token revokes its connection's grant."""
-        for kind in ("access", "refresh"):
+    def token_connection(self, value: str) -> Connection | None:
+        """Connection owning an access, refresh or static token, without revoking."""
+        for kind in ("access", "refresh", "static"):
             if found := self._find(value, kind):
-                if found[1].connection_id:
-                    await self.revoke_connection(found[1].connection_id)
+                cid = found[1].connection_id
+                return self.connections.get(cid) if cid else None
+        return None
+
+    async def revoke_token(self, value: str) -> bool:
+        """RFC 7009: revoking an access, refresh or static token revokes its connection's grant."""
+        for kind in ("access", "refresh", "static"):
+            if found := self._find(value, kind):
+                cid = found[1].connection_id
+                if cid and await self.revoke_connection(cid):
+                    conn = self.connections.get(cid)
+                    if conn is not None:
+                        self._fire_connection_event(conn, "revoked")
                 return True
         return False
 

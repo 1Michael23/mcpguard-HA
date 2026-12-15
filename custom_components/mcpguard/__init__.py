@@ -2,23 +2,36 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
+from urllib.parse import urlsplit
 
 from aiohttp.test_utils import make_mocked_request
+from awesomeversion import AwesomeVersion, AwesomeVersionException
 
 from homeassistant.auth.const import GROUP_ID_USER
 from homeassistant.config_entries import ConfigEntry
+import homeassistant.const as ha_const
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, Platform
 from homeassistant.core import Event, HomeAssistant
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util import dt as dt_util
 
-from . import websocket
+from . import panel, websocket
 from .approvals.broker import Broker
 from .audit import AuditLog
-from .const import CONF_APPROVER_DEVICES, CONF_PANEL_APPROVERS, DOMAIN, NAME, PRM_WELL_KNOWN
+from .const import (
+    APPROVER_REPORT_DAYS,
+    CONF_APPROVER_DEVICES,
+    CONF_EXTERNAL_URL,
+    CONF_PANEL_APPROVERS,
+    DOMAIN,
+    MIN_HA_VERSION,
+    NAME,
+    PRM_WELL_KNOWN,
+)
 from .http import mcp_view, oauth
 from .policy.schema import PolicyError, parse_policy
 from .runtime import RateLimiter, Runtime
@@ -26,7 +39,7 @@ from .store import TokenStore
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.SWITCH]
+PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
 VIEWS_REGISTERED = f"{DOMAIN}_views"
 CONF_SYSTEM_USER = "system_user_id"
 
@@ -78,7 +91,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> 
     if not hass.data.get(VIEWS_REGISTERED):
         # aiohttp cannot remove routes, so views are registered once per HA run and
         # answer 404 while the integration is not loaded (they look up hass.data).
-        for view in (*oauth.VIEWS, mcp_view.McpView):
+        for view in (*oauth.VIEWS, mcp_view.McpView, panel.PanelAssetView):
             hass.http.register_view(view())
         hass.data[VIEWS_REGISTERED] = True
 
@@ -88,6 +101,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> 
     async def _housekeeping(_now: object) -> None:
         await store.async_prune()
         broker.prune()
+        _check_approvers(hass, rt)
 
     entry.async_on_unload(async_track_time_interval(hass, _housekeeping, timedelta(minutes=10)))
     entry.async_on_unload(entry.add_update_listener(_async_reload))
@@ -103,6 +117,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> 
         entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _on_started))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await panel.async_register_panel(hass)
     return True
 
 
@@ -113,6 +128,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) ->
         await entry.runtime_data.store.async_save()
         if hass.data.get(DOMAIN) is entry.runtime_data:
             hass.data.pop(DOMAIN)
+            panel.async_remove_panel(hass)
     return ok
 
 
@@ -135,6 +151,9 @@ async def _ensure_system_user(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def _startup_checks(hass: HomeAssistant, rt: Runtime) -> None:
+    _check_ha_version(hass)
+    _check_external_url(hass, rt)
+    _check_approvers(hass, rt)
     await _check_prm_route(hass, rt)
     if hass.config_entries.async_entries("mcp_server"):
         ir.async_create_issue(
@@ -149,19 +168,125 @@ async def _startup_checks(hass: HomeAssistant, rt: Runtime) -> None:
         ir.async_delete_issue(hass, DOMAIN, "builtin_mcp_enabled")
 
 
+def _valid_external_url(url: object) -> bool:
+    if not isinstance(url, str) or not url.strip():
+        return False
+    parsed = urlsplit(url.strip())
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and parsed.path in ("", "/")
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
+def _check_external_url(hass: HomeAssistant, rt: Runtime) -> None:
+    """§14.7: without an external HTTPS URL Claude cannot reach MCP Guard."""
+    if _valid_external_url(rt.entry.data.get(CONF_EXTERNAL_URL)):
+        ir.async_delete_issue(hass, DOMAIN, "no_external_url")
+        return
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        "no_external_url",
+        is_fixable=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="no_external_url",
+    )
+
+
+def _check_ha_version(hass: HomeAssistant) -> None:
+    """§17.4: minimum supported HA version."""
+    version = str(ha_const.__version__)
+    try:
+        supported = AwesomeVersion(version) >= AwesomeVersion(MIN_HA_VERSION)
+    except AwesomeVersionException:
+        supported = False
+    if supported:
+        ir.async_delete_issue(hass, DOMAIN, "unsupported_ha")
+        return
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        "unsupported_ha",
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="unsupported_ha",
+        translation_placeholders={"version": version, "min_version": MIN_HA_VERSION},
+    )
+
+
+def _approver_reported_since(hass: HomeAssistant, entry: ConfigEntry, cutoff: datetime) -> bool:
+    """Whether a mobile_app device has reported to HA at or after cutoff."""
+    device_registry = dr.async_get(hass)
+    entity_registry = er.async_get(hass)
+    entities = list(er.async_entries_for_config_entry(entity_registry, entry.entry_id))
+    for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id):
+        entities.extend(er.async_entries_for_device(entity_registry, device.id, include_disabled_entities=True))
+    seen: set[str] = set()
+    for registry_entry in entities:
+        if registry_entry.entity_id in seen:
+            continue
+        seen.add(registry_entry.entity_id)
+        state = hass.states.get(registry_entry.entity_id)
+        if state is not None and max(state.last_reported, state.last_updated) >= cutoff:
+            return True
+    modified_at = getattr(entry, "modified_at", None)
+    return isinstance(modified_at, datetime) and modified_at >= cutoff
+
+
+def _check_approvers(hass: HomeAssistant, rt: Runtime) -> None:
+    """§14.7: no configured approver device has reported in 14 days."""
+    cutoff = dt_util.utcnow() - timedelta(days=APPROVER_REPORT_DAYS)
+    configured = set(rt.entry.data.get(CONF_APPROVER_DEVICES) or [])
+    entries = [entry for entry in hass.config_entries.async_entries("mobile_app") if entry.entry_id in configured]
+    if entries and any(_approver_reported_since(hass, entry, cutoff) for entry in entries):
+        ir.async_delete_issue(hass, DOMAIN, "no_approvers")
+        return
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        "no_approvers",
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="no_approvers",
+    )
+
+
+def _handler_uses_prm_view(handler: object) -> bool:
+    """Check the registered HA view wrapper rather than trusting the path alone."""
+    if isinstance(getattr(handler, "__self__", None), oauth.PrmWellKnownView):
+        return True
+    for cell in getattr(handler, "__closure__", None) or ():
+        try:
+            value = cell.cell_contents
+        except ValueError:
+            continue
+        if isinstance(value, oauth.PrmWellKnownView):
+            return True
+    return False
+
+
 async def _check_prm_route(hass: HomeAssistant, rt: Runtime) -> None:
     """§7.2: HA core has a catch-all under /.well-known/oauth-protected-resource/.
 
     Our exact route wins by aiohttp's resolution order (M0 C2). If that ever
-    changes, advertise the fallback location instead and tell the owner.
+    changes, or another handler occupies the same path, advertise the fallback
+    location instead and tell the owner.
     """
     app = hass.http.app
+    canonical: object = None
+    handler: object = None
     try:
         match = await app.router.resolve(make_mocked_request("GET", PRM_WELL_KNOWN, app=app))
-        canonical = getattr(getattr(getattr(match, "route", None), "resource", None), "canonical", None)
+        route = getattr(match, "route", None)
+        canonical = getattr(getattr(route, "resource", None), "canonical", None)
+        handler = getattr(route, "handler", None)
     except Exception:  # noqa: BLE001
-        canonical = None
-    rt.metadata_fallback = canonical != PRM_WELL_KNOWN
+        pass
+    owned = canonical == PRM_WELL_KNOWN and _handler_uses_prm_view(handler)
+    rt.metadata_fallback = not owned
     if rt.metadata_fallback:
         _LOGGER.warning("%s is served by %s, using the fallback metadata location", PRM_WELL_KNOWN, canonical)
         ir.async_create_issue(

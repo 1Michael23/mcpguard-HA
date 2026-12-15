@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import logging
@@ -41,14 +41,35 @@ class RateLimiter:
     def __init__(self, limit: int, window: float) -> None:
         self.limit = limit
         self.window = window
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._hits: dict[str, deque[float]] = {}
+        self._next_sweep = 0.0
+
+    @staticmethod
+    def _prune(q: deque[float], now: float, window: float) -> None:
+        while q and now - q[0] >= window:
+            q.popleft()
+
+    def _sweep(self, now: float) -> None:
+        """Drop keys whose hits have all expired (amortised, at most once per window)."""
+        if now < self._next_sweep:
+            return
+        self._next_sweep = now + self.window
+        cutoff = now - self.window
+        stale = [key for key, q in self._hits.items() if not q or q[-1] <= cutoff]
+        for key in stale:
+            del self._hits[key]
 
     def hit(self, key: str) -> bool:
         """Record a hit. Returns False if the key is over its limit (hit not recorded)."""
         now = time.monotonic()
-        q = self._hits[key]
-        while q and now - q[0] >= self.window:
-            q.popleft()
+        self._sweep(now)
+        q = self._hits.get(key)
+        if q is None:
+            if self.limit <= 0:
+                return False
+            q = deque()
+            self._hits[key] = q
+        self._prune(q, now, self.window)
         if len(q) >= self.limit:
             return False
         q.append(now)
@@ -56,9 +77,13 @@ class RateLimiter:
 
     def count(self, key: str) -> int:
         now = time.monotonic()
-        q = self._hits[key]
-        while q and now - q[0] >= self.window:
-            q.popleft()
+        q = self._hits.get(key)
+        if q is None:
+            return 0
+        self._prune(q, now, self.window)
+        if not q:
+            del self._hits[key]
+            return 0
         return len(q)
 
 
@@ -85,6 +110,7 @@ class Runtime:
     # hosted Claude clients rotate egress addresses per request (M0 C9).
     limit_authorize_ip: RateLimiter = field(default_factory=lambda: RateLimiter(10, 3600))
     limit_token_client: RateLimiter = field(default_factory=lambda: RateLimiter(30, 60))
+    limit_token_family: RateLimiter = field(default_factory=lambda: RateLimiter(30, 60))
     limit_mcp_conn: RateLimiter = field(default_factory=lambda: RateLimiter(60, 60))
     limit_read_conn: RateLimiter = field(default_factory=lambda: RateLimiter(60, 60))
     failed_auth: RateLimiter = field(default_factory=lambda: RateLimiter(100, 600))

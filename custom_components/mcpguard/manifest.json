@@ -4,7 +4,7 @@
   "after_dependencies": ["cloud", "recorder"],
   "codeowners": ["@1Michael23"],
   "config_flow": true,
-  "dependencies": ["http", "websocket_api", "mobile_app", "repairs"],
+  "dependencies": ["http", "websocket_api", "mobile_app", "repairs", "frontend", "panel_custom"],
   "documentation": "https://github.com/1Michael23/mcpguard-ha",
   "integration_type": "service",
   "iot_class": "local_push",

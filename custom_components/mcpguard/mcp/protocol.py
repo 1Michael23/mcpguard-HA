@@ -28,6 +28,15 @@ INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 
 
+class JsonRpcError(Exception):
+    """An error that must be returned as a JSON-RPC error object."""
+
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
 def error(id_: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}}
 
@@ -76,7 +85,10 @@ async def handle(rt: Runtime, conn: Connection, msg: Any, source_ip: str | None)
         tools = visible_tools(profile) if profile else []
         return result(id_, {"tools": [TOOLS[name].describe() for name in tools]})
     if method == "tools/call":
-        return result(id_, await call_tool(rt, conn, params, source_ip))
+        try:
+            return result(id_, await call_tool(rt, conn, params, source_ip))
+        except JsonRpcError as err:
+            return error(id_, err.code, err.message)
     # Includes `server/discover` (2026-07-28): -32601 makes Claude fall back to
     # `initialize` (M0 C4). Answer it properly only when 2026-07-28 is supported (M6).
     return error(id_, METHOD_NOT_FOUND, "method not found")
@@ -88,12 +100,23 @@ async def call_tool(rt: Runtime, conn: Connection, params: dict[str, Any], sourc
     args = params.get("arguments") or {}
     profile = rt.profile(conn.profile)
     ctx = ToolContext(rt=rt, conn=conn, profile=profile, source_ip=source_ip)
-    if not isinstance(name, str) or name not in TOOLS or profile is None or name not in visible_tools(profile):
-        rec = await ctx.begin(str(name)[:64], args)
+    try:
+        rec = await ctx.begin(str(name)[:64], args, flush=True)
+    except Exception:
+        _LOGGER.exception("Could not persist pre-action audit record for tool %s", name)
+        return tool_result(
+            {"decision": "deny", "reason": "audit_unavailable"},
+            "Audit storage is unavailable, so the call was not executed.",
+            is_error=True,
+        )
+    if profile is None or rt.policy is None:
+        reason = "policy_invalid" if rt.policy is None else "profile_missing"
+        ctx.finish(rec, decision="deny", rule=reason, outcome="denied")
+        return tool_result({"decision": "deny", "reason": reason}, TEXT["deny"], is_error=True)
+    if not isinstance(name, str) or name not in TOOLS or name not in visible_tools(profile):
         ctx.finish(rec, decision="deny", outcome="unknown_tool")
-        return tool_result({"error": "unknown tool"}, "Unknown tool.", is_error=True)
+        raise JsonRpcError(INVALID_PARAMS, "unknown tool")
     tool = TOOLS[name]
-    rec = await ctx.begin(name, args)
     if not rt.enabled:
         ctx.finish(rec, decision="deny", rule="kill_switch", outcome="denied")
         return tool_result({"decision": "deny", "reason": "disabled"}, TEXT["disabled"], is_error=True)

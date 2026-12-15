@@ -135,6 +135,8 @@ class Broker:
         self._by_nonce: dict[str, str] = {}
         self._used_nonces: set[str] = set()
         self._unsubs: list[CALLBACK_TYPE] = []
+        self._clear_timers: set[CALLBACK_TYPE] = set()
+        self._stopped = False
         self._listeners: list[Callable[[Prompt], None]] = []
 
     # ---- approvers ----------------------------------------------------------------
@@ -149,14 +151,19 @@ class Broker:
 
     @callback
     def async_start(self) -> None:
+        self._stopped = False
         self._unsubs.append(self.hass.bus.async_listen(EVENT_ACTION, self._on_action))
         self._unsubs.append(self.hass.bus.async_listen(EVENT_RECEIVED, self._on_received))
 
     @callback
     def async_stop(self) -> None:
+        self._stopped = True
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        for cancel in self._clear_timers:
+            cancel()
+        self._clear_timers.clear()
         for prompt in self.prompts.values():
             for cancel in prompt._timers:
                 cancel()
@@ -258,13 +265,13 @@ class Broker:
                 _LOGGER.exception("Decision handler failed for %s", prompt.id)
         self._changed(prompt)
         if state == APPROVED:
-            text = f"Approved on {device}" if device else "Approved"
+            text = f"Approved on {device}, done" if device else "Approved, done"
         elif state == REJECTED:
             text = "Rejected"
         elif state == EXPIRED:
             text = "Expired, nothing done"
         else:
-            text = "Cancelled"
+            text = "Cancelled by Claude"
         self.hass.async_create_task(self._replace(prompt, text), eager_start=False)
 
     @callback
@@ -355,17 +362,37 @@ class Broker:
 
     async def _replace(self, prompt: Prompt, text: str) -> None:
         """§13.7: replace by tag on every approver device, then clear 10 s later."""
+        if self._stopped:
+            return
         tag = f"mcpguard-{prompt.id}"
         for approver in self.approvers():
+            if self._stopped:
+                return
             await self._notify(
                 approver, {"title": prompt.title, "message": text, "data": {"tag": tag, "group": "mcpguard"}}
             )
+        if self._stopped:
+            return
 
-        async def _clear(_now: Any) -> None:
-            for approver in self.approvers():
-                await self._notify(approver, {"message": "clear_notification", "data": {"tag": tag}})
+        holder: dict[str, CALLBACK_TYPE] = {}
 
-        async_call_later(self.hass, CLEAR_AFTER, _clear)
+        @callback
+        def _clear(_now: Any) -> None:
+            if cancel := holder.pop("cancel", None):
+                self._clear_timers.discard(cancel)
+            if not self._stopped:
+                self.hass.async_create_task(self._clear_notifications(tag), eager_start=False)
+
+        holder["cancel"] = async_call_later(self.hass, CLEAR_AFTER, _clear)
+        self._clear_timers.add(holder["cancel"])
+
+    async def _clear_notifications(self, tag: str) -> None:
+        if self._stopped:
+            return
+        for approver in self.approvers():
+            if self._stopped:
+                return
+            await self._notify(approver, {"message": "clear_notification", "data": {"tag": tag}})
 
     async def wait(self, prompt_id: str, seconds: float) -> Prompt | None:
         prompt = self.prompts.get(prompt_id)
@@ -381,3 +408,5 @@ class Broker:
         for pid in [p.id for p in self.prompts.values() if p.state != PENDING and p.created_at < cutoff]:
             prompt = self.prompts.pop(pid)
             self._by_nonce.pop(prompt.nonce_hash, None)
+            # The prompt is gone, so a replay cannot match it anyway; bound the set.
+            self._used_nonces.discard(prompt.nonce_hash)

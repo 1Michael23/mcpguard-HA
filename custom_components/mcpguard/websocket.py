@@ -10,22 +10,27 @@ Note: `id` is the WebSocket message ID, so payload IDs use explicit names
 from __future__ import annotations
 
 from dataclasses import asdict
+import logging
 from typing import Any
 
 import probatio as vol
 
 from homeassistant.components import websocket_api
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 
 from .const import DOMAIN
 from .facts import FactsBuilder
-from .policy.engine import CONTROL, READ, entity_tier
+from .policy.engine import CONTROL, READ, Tier, entity_tier
+from .policy.schema import profile_tools
 from .runtime import Runtime
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
     for handler in (
+        ws_profiles_list,
         ws_connections_list,
         ws_connections_revoke,
         ws_connections_set_profile,
@@ -34,6 +39,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_tokens_create_static,
         ws_audit_query,
         ws_policy_preview,
+        ws_subscribe,
     ):
         websocket_api.async_register_command(hass, handler)
 
@@ -43,6 +49,35 @@ def _rt(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg_id:
     if rt is None:
         connection.send_error(msg_id, "not_loaded", "MCP Guard is not loaded")
     return rt
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/profiles/list"})
+@callback
+def ws_profiles_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Profiles and client mappings for the panel's selectors."""
+    if (rt := _rt(hass, connection, msg["id"])) is None:
+        return
+    if rt.policy is None:
+        connection.send_error(msg["id"], "invalid_policy", rt.policy_error or "MCP Guard policy is invalid")
+        return
+    profiles = [
+        {
+            "name": profile.name,
+            "ask_tier": profile.ask_tier,
+            "tools": sorted(profile_tools(profile)),
+        }
+        for profile in rt.policy.profiles.values()
+    ]
+    clients = [
+        {
+            "client_id": client_id,
+            "name": config.get("name", client_id),
+            "profile": config.get("profile", ""),
+        }
+        for client_id, config in sorted(rt.clients().items())
+    ]
+    connection.send_result(msg["id"], {"profiles": profiles, "clients": clients})
 
 
 @websocket_api.require_admin
@@ -90,8 +125,17 @@ async def ws_connections_set_profile(
 ) -> None:
     if (rt := _rt(hass, connection, msg["id"])) is None:
         return
-    if rt.profile(msg["profile"]) is None:
+    profile = rt.profile(msg["profile"])
+    if profile is None:
         connection.send_error(msg["id"], "invalid_profile", "unknown profile")
+        return
+    existing = rt.store.connections.get(msg["connection_id"])
+    if existing is not None and not existing.revoked and existing.kind == "static" and profile.ask_tier:
+        connection.send_error(
+            msg["id"],
+            "ask_tier_not_allowed",
+            "static connections require a profile with ask_tier disabled",
+        )
         return
     conn = await rt.store.set_profile(msg["connection_id"], msg["profile"])
     if conn is None:
@@ -155,8 +199,19 @@ async def ws_tokens_create_static(
     """§7.8: static token for unattended agents, shown once. Static connections get no ask tier."""
     if (rt := _rt(hass, connection, msg["id"])) is None:
         return
-    if rt.profile(msg["profile"]) is None:
+    if rt.policy is None:
+        connection.send_error(msg["id"], "invalid_policy", rt.policy_error or "MCP Guard policy is invalid")
+        return
+    profile = rt.profile(msg["profile"])
+    if profile is None:
         connection.send_error(msg["id"], "invalid_profile", "unknown profile")
+        return
+    if profile.ask_tier:
+        connection.send_error(
+            msg["id"],
+            "ask_tier_not_allowed",
+            "static tokens require a profile with ask_tier disabled; asks would become denies",
+        )
         return
     conn = await rt.store.create_connection(
         client_id="static",
@@ -227,6 +282,8 @@ def ws_policy_preview(hass: HomeAssistant, connection: websocket_api.ActiveConne
         facts = fb.facts(state.entity_id)
         for verb in (READ, CONTROL):
             tier, _ = entity_tier(rt.policy, profile, verb, facts)
+            if tier is Tier.ASK and not profile.ask_tier:
+                tier = Tier.DENY  # asks become denies without an ask tier (§10.6)
             out[verb].setdefault(tier.label, []).append(state.entity_id)
     connection.send_result(
         msg["id"],
@@ -237,3 +294,60 @@ def ws_policy_preview(hass: HomeAssistant, connection: websocket_api.ActiveConne
             "scripts": [{"entity_id": s.entity_id, "tier": s.tier.label} for s in profile.scripts],
         },
     )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/subscribe"})
+@callback
+def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Live change notifications for the panel; payloads stay small, the panel refetches."""
+    if (rt := _rt(hass, connection, msg["id"])) is None:
+        return
+
+    def send(payload: dict[str, Any]) -> None:
+        try:
+            connection.send_event(msg["id"], payload)
+        except Exception:  # noqa: BLE001 - a closed socket must not break audit/broker callers
+            _LOGGER.debug("Could not forward panel event for subscription %s", msg["id"])
+
+    @callback
+    def on_audit(record: Any) -> None:
+        send(
+            {
+                "kind": "audit",
+                "record_id": record.id,
+                "audit_event": record.event,
+                "decision": record.decision,
+            }
+        )
+
+    @callback
+    def on_prompt(prompt: Any) -> None:
+        send({"kind": "prompt", "prompt_id": prompt.id, "prompt_kind": prompt.kind, "state": prompt.state})
+
+    @callback
+    def on_connection(event: Event) -> None:
+        send({"kind": "connection", **event.data})
+
+    @callback
+    def on_decision(event: Event) -> None:
+        send({"kind": "decision", **event.data})
+
+    unsubs = [
+        rt.audit.subscribe(on_audit),
+        rt.broker.subscribe(on_prompt),
+        hass.bus.async_listen(f"{DOMAIN}_connection", on_connection),
+        hass.bus.async_listen(f"{DOMAIN}_decision", on_decision),
+    ]
+    removed = False
+
+    def unsubscribe() -> None:
+        nonlocal removed
+        if removed:
+            return
+        removed = True
+        for unsub in unsubs:
+            unsub()
+
+    connection.subscriptions[msg["id"]] = unsubscribe
+    connection.send_result(msg["id"])

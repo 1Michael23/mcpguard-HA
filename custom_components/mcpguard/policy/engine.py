@@ -179,12 +179,17 @@ def evaluate(
     *,
     enabled: bool,
     now: time,
+    allow_ask: bool = True,
 ) -> Decision:
-    """§10.6: the strictest tier across the resolved set, plus invariants I5, I6, I8."""
-    if policy is None:
-        return Decision(Tier.DENY, "no_policy")  # I8
+    """§10.6: the strictest tier across the resolved set, plus invariants I5, I6, I8.
+
+    Static tokens pass `allow_ask=False` (§7.8): ASK becomes DENY even if the
+    profile later gains an ask tier.
+    """
     if not enabled:
         return Decision(Tier.DENY, "disabled")
+    if policy is None:
+        return Decision(Tier.DENY, "no_policy")  # I8
     ents = list(entities)
     if not ents:
         return Decision(Tier.DENY, "empty")  # I6
@@ -194,16 +199,16 @@ def evaluate(
     for e in ents:
         t, rule = entity_tier(policy, profile, verb, e)
         tiers[e.entity_id] = t
-        if t is Tier.DENY:
-            return Decision(Tier.DENY, "policy", rule, tiers)
         if worst_rule is None or t > worst:
             worst, worst_rule = t, rule
+    if worst is Tier.DENY:
+        return Decision(Tier.DENY, "policy", worst_rule, tiers)
 
     decision, reason = worst, "ok"
     if verb == CONTROL and len(ents) > policy.limits.entities_per_call and decision < Tier.ASK:
         decision, worst_rule = Tier.ASK, "limit:entities_per_call"  # I5
     if decision is Tier.ASK:
-        if not profile.ask_tier:
+        if not profile.ask_tier or not allow_ask:
             return Decision(Tier.DENY, "no_ask_tier", worst_rule, tiers)
         qh = policy.approvals.quiet_hours
         if qh is not None and qh.contains(now):

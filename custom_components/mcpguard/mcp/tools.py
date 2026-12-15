@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 import json
 import time as _time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import probatio as vol
 
@@ -54,7 +54,7 @@ class ToolContext:
     source_ip: str | None
     _t0: float = 0.0
 
-    async def begin(self, tool: str, args: Any) -> AuditRecord:
+    async def begin(self, tool: str, args: Any, *, flush: bool = False) -> AuditRecord:
         self._t0 = _time.monotonic()
         return await self.rt.audit.begin(
             AuditRecord(
@@ -64,7 +64,8 @@ class ToolContext:
                 tool=tool,
                 args=args,
                 source_ip=self.source_ip,
-            )
+            ),
+            flush=flush,
         )
 
     def finish(self, rec: AuditRecord, **changes: Any) -> None:
@@ -118,7 +119,7 @@ class Tool:
 
     def validate(self, args: dict[str, Any]) -> dict[str, Any]:
         try:
-            return self.validator(args)
+            return cast(dict[str, Any], self.validator(args))
         except vol.Invalid as err:
             raise ToolError(sanitize_text(str(err), 200)) from err
 
@@ -224,12 +225,30 @@ async def _list_entities(ctx: ToolContext, args: dict[str, Any], rec: AuditRecor
 
 # ---- get_state (§9.3) ---------------------------------------------------------------------
 
+MAX_GET_STATE_IDS = 20
+
+
+def _get_state_ids(value: Any) -> list[str]:
+    """Validate after §11.2 normalisation so comma strings count post-split."""
+    raw = cast(list[str], vol.Schema([str])(value))
+    try:
+        ids = normalise_entity_ids(raw)
+    except TargetError as err:
+        raise vol.Invalid(str(err)) from err
+    if any(len(eid) > 255 for eid in ids):
+        raise vol.Invalid("entity ID must be at most 255 characters")
+    if not 1 <= len(ids) <= MAX_GET_STATE_IDS:
+        raise vol.Invalid(f"entity_ids must contain between 1 and {MAX_GET_STATE_IDS} entity IDs")
+    return ids
+
 
 async def _get_state(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> dict[str, Any]:
     try:
         ids = normalise_entity_ids(args["entity_ids"])
     except TargetError as err:
         raise ToolError(str(err)) from err
+    if not 1 <= len(ids) <= MAX_GET_STATE_IDS:
+        raise ToolError(f"entity_ids must contain between 1 and {MAX_GET_STATE_IDS} entity IDs")
     assert ctx.profile is not None and ctx.rt.policy is not None
     fb = FactsBuilder(ctx.rt.hass)
     states: list[dict[str, Any]] = []
@@ -407,9 +426,7 @@ TOOLS: dict[str, Tool] = {
                 },
                 "additionalProperties": False,
             },
-            validator=vol.Schema(
-                {vol.Required("entity_ids"): vol.All([vol.All(str, vol.Length(max=255))], vol.Length(min=1, max=20))}
-            ),
+            validator=vol.Schema({vol.Required("entity_ids"): _get_state_ids}),
             handler=_get_state,
             annotations=READ_ANNOTATIONS,
         ),

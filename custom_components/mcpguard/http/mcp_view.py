@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from typing import Any
 
 from aiohttp import web
 
@@ -16,21 +17,24 @@ from homeassistant.components.http import HomeAssistantView
 
 from ..const import MAX_BODY, MCP_PATH, TEXT
 from ..mcp import protocol
-from .oauth import NO_STORE, client_ip, not_found, runtime_of
+from .oauth import NO_STORE, client_ip, runtime_of
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _json(payload: dict[str, Any], *, status: int = 200, headers: dict[str, str] | None = None) -> web.Response:
+    return web.json_response(payload, status=status, headers={**NO_STORE, **(headers or {})})
+
+
+def _empty(*, status: int, headers: dict[str, str] | None = None) -> web.Response:
+    return web.Response(status=status, headers={**NO_STORE, **(headers or {})})
 
 
 def _unauthorized(resource_metadata: str, error: str | None = None) -> web.Response:
     challenge = f'Bearer resource_metadata="{resource_metadata}"'
     if error:
         challenge += f', error="{error}"'
-    return web.Response(
-        status=401,
-        headers={**NO_STORE, "WWW-Authenticate": challenge},
-        content_type="application/json",
-        text=json.dumps({"error": "unauthorized"}),
-    )
+    return _json({"error": "unauthorized"}, status=401, headers={"WWW-Authenticate": challenge})
 
 
 class McpView(HomeAssistantView):
@@ -41,15 +45,15 @@ class McpView(HomeAssistantView):
 
     async def get(self, request: web.Request) -> web.Response:
         # No SSE stream in v1.
-        return web.Response(status=405, headers={**NO_STORE, "Allow": "POST"})
+        return _empty(status=405, headers={"Allow": "POST"})
 
     async def delete(self, request: web.Request) -> web.Response:
-        return web.Response(status=405, headers={**NO_STORE, "Allow": "POST"})
+        return _empty(status=405, headers={"Allow": "POST"})
 
     async def post(self, request: web.Request) -> web.Response:
         rt = runtime_of(request)
         if rt is None:
-            return not_found()
+            return _empty(status=404)
 
         auth = request.headers.get("Authorization", "")
         scheme, _, token = auth.partition(" ")
@@ -67,25 +71,25 @@ class McpView(HomeAssistantView):
         ip = client_ip(request)
         rt.store.touch(conn, ip)
         if not rt.limit_mcp_conn.hit(conn.id):
-            return web.json_response(protocol.error(None, -32000, TEXT["rate_limited"]), status=429, headers=NO_STORE)
+            return _json(protocol.error(None, -32000, TEXT["rate_limited"]), status=429)
 
         if request.content_length is not None and request.content_length > MAX_BODY:
-            return web.json_response(protocol.error(None, protocol.INVALID_REQUEST, "request too large"), status=413)
+            return _json(protocol.error(None, protocol.INVALID_REQUEST, "request too large"), status=413)
         raw = await request.content.read(MAX_BODY + 1)
         if len(raw) > MAX_BODY:
-            return web.json_response(protocol.error(None, protocol.INVALID_REQUEST, "request too large"), status=413)
+            return _json(protocol.error(None, protocol.INVALID_REQUEST, "request too large"), status=413)
         try:
             msg = json.loads(raw)
         except ValueError:
-            return web.json_response(protocol.error(None, protocol.PARSE_ERROR, "parse error"), status=400)
+            return _json(protocol.error(None, protocol.PARSE_ERROR, "parse error"), status=400)
         if isinstance(msg, list):
             # JSON-RPC batches were removed from MCP in 2025-06-18.
-            return web.json_response(protocol.error(None, protocol.INVALID_REQUEST, "batches are not supported"))
+            return _json(protocol.error(None, protocol.INVALID_REQUEST, "batches are not supported"))
 
         response = await protocol.handle(rt, conn, msg, ip)
         if response is None:
-            return web.Response(status=202, headers=NO_STORE)
-        headers = dict(NO_STORE)
+            return _empty(status=202)
+        headers: dict[str, str] = {}
         if session := request.headers.get("Mcp-Session-Id"):
             headers["Mcp-Session-Id"] = session[:128]  # echoed, never relied on (§8.1)
-        return web.json_response(response, headers=headers)
+        return _json(response, headers=headers)

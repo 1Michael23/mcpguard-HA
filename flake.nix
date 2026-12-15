@@ -64,7 +64,7 @@
         };
 
         devShells.default = pkgs.mkShell {
-          packages = [ py haSpike spikeSmoke pkgs.ruff pkgs.mypy pkgs.curl pkgs.jq pkgs.shellcheck ];
+          packages = [ py haSpike spikeSmoke pkgs.ruff pkgs.mypy pkgs.nodejs pkgs.curl pkgs.jq pkgs.shellcheck ];
           shellHook = ''
             echo "mcpguard-ha dev shell: HA $(hass --version 2>/dev/null || echo '?')"
             echo "  ha-spike      interactive local HA with the spike"

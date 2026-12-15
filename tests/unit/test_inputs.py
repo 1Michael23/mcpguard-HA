@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from custom_components.mcpguard.http.oauth import pkce_ok, redirect_allowed
+from custom_components.mcpguard.mcp.tools import TOOLS, ToolError
 from custom_components.mcpguard.readfilter import filter_attributes, sanitize_text
 from custom_components.mcpguard.resolve import TargetError, normalise_entity_ids
 
@@ -38,6 +39,17 @@ def test_normalise_rejects(value) -> None:
     """B1, B9, duplicates and malformed IDs (including unicode look-alikes)."""
     with pytest.raises(TargetError):
         normalise_entity_ids(value)
+
+
+def test_get_state_entity_limit_after_normalisation() -> None:
+    """§9.3/§11.2: comma-separated strings count as separate IDs after splitting."""
+    ids = [f"light.entity_{i}" for i in range(20)]
+    validated = TOOLS["get_state"].validate({"entity_ids": [",".join(ids)]})
+    assert validated == {"entity_ids": ids}
+    with pytest.raises(ToolError):
+        TOOLS["get_state"].validate({"entity_ids": [",".join([*ids, "light.extra"])]})
+    with pytest.raises(ToolError):
+        TOOLS["get_state"].validate({"entity_ids": [","]})
 
 
 # ---- §12 ---------------------------------------------------------------------------------

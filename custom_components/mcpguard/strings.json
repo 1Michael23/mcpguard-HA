@@ -76,6 +76,11 @@
   "entity": {
     "switch": {
       "enabled": { "name": "Enabled" }
+    },
+    "sensor": {
+      "pending": { "name": "Pending approvals" },
+      "last_decision": { "name": "Last decision" },
+      "calls_today": { "name": "Tool calls today" }
     }
   },
   "issues": {
@@ -90,6 +95,18 @@
     "metadata_fallback": {
       "title": "MCP Guard is using its fallback metadata address",
       "description": "Home Assistant now handles MCP Guard's standard OAuth metadata address itself, so MCP Guard advertises a fallback address instead. Claude still connects; please report this so the integration can be updated."
+    },
+    "no_approvers": {
+      "title": "No approver phone has reported recently",
+      "description": "None of MCP Guard's configured approver phones has reported to Home Assistant in the last 14 days. Open the Companion app on an approver phone, or update the approver phones in MCP Guard's settings."
+    },
+    "no_external_url": {
+      "title": "MCP Guard has no valid external URL",
+      "description": "Claude cannot connect without an HTTPS external URL. Check your external URL or Nabu Casa remote access, then reconfigure MCP Guard."
+    },
+    "unsupported_ha": {
+      "title": "Home Assistant version is not supported",
+      "description": "MCP Guard requires Home Assistant {min_version} or later; this instance is running {version}. Update Home Assistant to continue receiving security fixes."
     }
   }
 }

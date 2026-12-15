@@ -18,10 +18,12 @@ from custom_components.mcpguard.const import (
     CLAUDE_CHAT_CIMD,
     CLAUDE_CODE_CIMD,
     DOMAIN,
+    MAX_BODY,
     MCP_PATH,
     PRM_FALLBACK,
     PRM_WELL_KNOWN,
     REVOKE,
+    TEXT,
     TOKEN,
 )
 
@@ -411,14 +413,27 @@ async def test_read_tools(hass: HomeAssistant, client: Any, phone: Phone) -> Non
 @pytest.mark.usefixtures("home")
 async def test_tool_errors(hass: HomeAssistant, client: Any, phone: Phone) -> None:
     token = (await connect(hass, client, phone))["access_token"]
-    unknown = await call(client, token, "control", {"action": "turn_on"})  # not in M1
-    assert unknown["isError"] is True
+    unknown = await rpc(client, token, "tools/call", {"name": "control", "arguments": {"action": "turn_on"}})
+    body = await unknown.json()  # not in M1
+    assert body["error"] == {"code": -32602, "message": "unknown tool"}
+    assert "result" not in body
     bad = await call(client, token, "get_state", {"entity_ids": ["all"]})  # B1
     assert bad["isError"] is True
     extra = await call(client, token, "list_entities", {"sneaky": 1})
     assert extra["isError"] is True
     template = await call(client, token, "get_state", {"entity_ids": ["{{ states }}"]})  # B9
     assert template["isError"] is True
+
+
+@pytest.mark.usefixtures("home")
+async def test_get_state_limits_after_normalisation(hass: HomeAssistant, client: Any, phone: Phone) -> None:
+    token = (await connect(hass, client, phone))["access_token"]
+    ids = [f"light.entity_{i}" for i in range(20)]
+    boundary = await call(client, token, "get_state", {"entity_ids": [",".join(ids)]})
+    assert not boundary.get("isError")
+    assert boundary["structuredContent"] == {"states": [], "not_visible": 20}
+    over = await call(client, token, "get_state", {"entity_ids": [",".join([*ids, "light.extra"])]})
+    assert over["isError"] is True
 
 
 @pytest.mark.usefixtures("home")
@@ -440,11 +455,133 @@ async def test_every_call_audited(hass: HomeAssistant, client: Any, phone: Phone
     rt = hass.data[DOMAIN]
     before = sum(r.event == "tool_call" for r in rt.audit.records)
     await call(client, token, "get_state", {"entity_ids": ["light.office_lamp"]})
-    await call(client, token, "control", {})
+    unknown = await rpc(client, token, "tools/call", {"name": "control", "arguments": {}})
+    assert (await unknown.json())["error"]["code"] == -32602
     calls = [r for r in rt.audit.records if r.event == "tool_call"][before:]
     assert [(r.tool, r.outcome) for r in calls] == [("get_state", "ok"), ("control", "unknown_tool")]
     assert calls[0].resolved_entities == ["light.office_lamp"]
     assert calls[0].client == "Claude" and calls[0].duration_ms is not None
+
+
+@pytest.mark.usefixtures("home")
+async def test_policy_invalid_and_missing_profile_are_denials(hass: HomeAssistant, client: Any, phone: Phone) -> None:
+    token = (await connect(hass, client, phone))["access_token"]
+    rt = hass.data[DOMAIN]
+    conn = rt.store.authenticate(token)
+    assert conn is not None
+    conn.profile = "missing_profile"
+    missing = await call(client, token, "whoami")
+    assert missing["isError"] is True
+    assert missing["structuredContent"] == {"decision": "deny", "reason": "profile_missing"}
+    assert missing["content"][0]["text"] == TEXT["deny"]
+    conn.profile = "claude_chat"
+    rt.policy = None
+    invalid = await call(client, token, "whoami")
+    assert invalid["isError"] is True
+    assert invalid["structuredContent"] == {"decision": "deny", "reason": "policy_invalid"}
+    assert invalid["content"][0]["text"] == TEXT["deny"]
+    calls = [r for r in rt.audit.records if r.event == "tool_call"][-2:]
+    assert [(r.tool, r.decision, r.outcome) for r in calls] == [
+        ("whoami", "deny", "denied"),
+        ("whoami", "deny", "denied"),
+    ]
+
+
+async def test_tool_not_visible_to_profile_is_unknown(hass: HomeAssistant, client: Any, phone: Phone) -> None:
+    from dataclasses import replace
+
+    token = (await connect(hass, client, phone))["access_token"]
+    rt = hass.data[DOMAIN]
+    profile = rt.policy.profiles["claude_chat"]
+    rt.policy = replace(
+        rt.policy,
+        profiles={**rt.policy.profiles, "claude_chat": replace(profile, tools=frozenset({"whoami"}))},
+    )
+    listed = await (await rpc(client, token, "tools/list")).json()
+    assert [t["name"] for t in listed["result"]["tools"]] == ["whoami"]
+    resp = await rpc(client, token, "tools/call", {"name": "list_entities", "arguments": {}})
+    body = await resp.json()
+    assert body["error"] == {"code": -32602, "message": "unknown tool"}
+    assert "result" not in body
+
+
+@pytest.mark.usefixtures("home")
+async def test_audit_flush_failure_denies_without_running_tool(
+    hass: HomeAssistant, client: Any, phone: Phone, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from custom_components.mcpguard.mcp.tools import TOOLS
+
+    token = (await connect(hass, client, phone))["access_token"]
+    rt = hass.data[DOMAIN]
+
+    async def fail_save(data: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rt.audit._store, "async_save", fail_save)
+    ran = False
+    original = TOOLS["get_state"].handler
+
+    async def spy(ctx: Any, args: Any, rec: Any) -> dict[str, Any]:
+        nonlocal ran
+        ran = True
+        return await original(ctx, args, rec)
+
+    monkeypatch.setitem(TOOLS, "get_state", replace(TOOLS["get_state"], handler=spy))
+    resp = await rpc(
+        client, token, "tools/call", {"name": "get_state", "arguments": {"entity_ids": ["light.office_lamp"]}}
+    )
+    assert resp.status == 200
+    result = (await resp.json())["result"]
+    assert result["isError"] is True
+    assert result["structuredContent"] == {"decision": "deny", "reason": "audit_unavailable"}
+    assert ran is False
+    last = rt.audit.records[-1]
+    assert (last.tool, last.decision, last.outcome) == ("get_state", "deny", "audit_unavailable")
+
+
+async def test_no_store_on_all_mcp_responses(hass: HomeAssistant, client: Any, phone: Phone) -> None:
+    from custom_components.mcpguard.runtime import RateLimiter
+
+    for method in (client.get, client.delete):
+        no_method = await method(MCP_PATH)
+        assert no_method.status == 405
+        assert no_method.headers["Cache-Control"] == "no-store"
+    unauthenticated = await rpc(client, None, "ping")
+    assert unauthenticated.status == 401
+    assert unauthenticated.headers["Cache-Control"] == "no-store"
+
+    token = (await connect(hass, client, phone))["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    parse = await client.post(MCP_PATH, data=b"{nope", headers=headers)
+    assert parse.status == 400
+    assert parse.headers["Cache-Control"] == "no-store"
+    batch = await client.post(MCP_PATH, json=[{"jsonrpc": "2.0", "id": 1, "method": "ping"}], headers=headers)
+    assert batch.status == 200
+    assert batch.headers["Cache-Control"] == "no-store"
+    too_large = await client.post(MCP_PATH, data=b"x" * (MAX_BODY + 1), headers=headers)
+    assert too_large.status == 413
+    assert too_large.headers["Cache-Control"] == "no-store"
+    note = await client.post(MCP_PATH, json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=headers)
+    assert note.status == 202
+    assert note.headers["Cache-Control"] == "no-store"
+    ok = await rpc(client, token, "ping")
+    assert ok.status == 200
+    assert ok.headers["Cache-Control"] == "no-store"
+    unknown = await rpc(client, token, "tools/call", {"name": "nope"})
+    assert unknown.status == 200
+    assert unknown.headers["Cache-Control"] == "no-store"
+
+    rt = hass.data[DOMAIN]
+    old_limiter = rt.limit_mcp_conn
+    rt.limit_mcp_conn = RateLimiter(0, 60)
+    try:
+        limited = await rpc(client, token, "ping")
+    finally:
+        rt.limit_mcp_conn = old_limiter
+    assert limited.status == 429
+    assert limited.headers["Cache-Control"] == "no-store"
 
 
 # ---- P1 and HA's IP bans (§17.1) --------------------------------------------------------
@@ -505,7 +642,9 @@ async def test_guard_token_rejected_by_ha(hass: HomeAssistant, client: Any, phon
 async def test_unloaded_endpoints_404(hass: HomeAssistant, client: Any, guard: MockConfigEntry) -> None:
     await hass.config_entries.async_unload(guard.entry_id)
     assert (await client.get(PRM_WELL_KNOWN)).status == 404
-    assert (await rpc(client, "x", "ping")).status == 404
+    resp = await rpc(client, "x", "ping")
+    assert resp.status == 404
+    assert resp.headers["Cache-Control"] == "no-store"
 
 
 async def test_metadata_fallback_when_shadowed(hass: HomeAssistant, guard: MockConfigEntry) -> None:

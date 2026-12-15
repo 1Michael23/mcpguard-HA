@@ -138,6 +138,10 @@ async def test_options_quiet_hours_validation(hass: HomeAssistant, guard: Any, p
     result = await hass.config_entries.options.async_configure(result["flow_id"], {**base, "quiet_start": "22:30"})
     assert result["errors"] == {"quiet_start": "invalid_quiet_hours"}
     result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**base, "quiet_start": "22:30:00", "quiet_end": "07:00"}
+    )
+    assert result["errors"] == {"quiet_start": "invalid_quiet_hours"}
+    result = await hass.config_entries.options.async_configure(
         result["flow_id"], {**base, "quiet_start": "22:30", "quiet_end": "07:00"}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY

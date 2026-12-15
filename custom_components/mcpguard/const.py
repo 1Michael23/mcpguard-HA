@@ -7,6 +7,8 @@ from typing import Final
 DOMAIN: Final = "mcpguard"
 NAME: Final = "MCP Guard"
 VERSION: Final = "0.1.0"
+MIN_HA_VERSION: Final = "2026.12.2"  # §17.4
+APPROVER_REPORT_DAYS: Final = 14  # §14.7 no_approvers
 
 # ---- HTTP paths (§7.2) --------------------------------------------------------
 

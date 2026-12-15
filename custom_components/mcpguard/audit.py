@@ -17,10 +17,13 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
+from homeassistant.util import json as json_util
+from homeassistant.util.file import WriteError
 
 from .const import DOMAIN
 
 AUDIT_LOGGER = logging.getLogger(f"custom_components.{DOMAIN}.audit")
+_LOGGER = logging.getLogger(__name__)
 STORAGE_KEY = f"{DOMAIN}.audit"
 STORAGE_VERSION = 1
 MAX_RECORDS = 10_000
@@ -65,10 +68,24 @@ class AuditRecord:
     detail: dict[str, Any] = field(default_factory=dict)
 
 
+class AuditFlushError(RuntimeError):
+    """Persisting audit records failed."""
+
+
+class _AuditStore(Store[dict[str, Any]]):
+    """HA's Store logs write errors; P6 requires them to reach the caller."""
+
+    async def _async_write_data(self, data: dict[str, Any]) -> None:
+        try:
+            await super()._async_write_data(data)
+        except (json_util.SerializationError, WriteError) as err:
+            raise AuditFlushError(str(err)) from err
+
+
 class AuditLog:
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
-        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True)
+        self._store: Store[dict[str, Any]] = _AuditStore(hass, STORAGE_VERSION, STORAGE_KEY, private=True)
         self.records: deque[AuditRecord] = deque(maxlen=MAX_RECORDS)
         self._listeners: list[Any] = []
 
@@ -97,16 +114,29 @@ class AuditLog:
 
     @callback
     def _emit(self, rec: AuditRecord) -> None:
-        AUDIT_LOGGER.info(json.dumps(asdict(rec), default=str, separators=(",", ":")))
+        try:
+            AUDIT_LOGGER.info(json.dumps(asdict(rec), default=str, separators=(",", ":")))
+        except Exception:
+            _LOGGER.exception("Could not write audit log line for record %s", rec.id)
         for listener in list(self._listeners):
-            listener(rec)
+            try:
+                listener(rec)
+            except Exception:
+                _LOGGER.exception("Audit listener failed for record %s", rec.id)
 
     async def begin(self, rec: AuditRecord, *, flush: bool = False) -> AuditRecord:
-        """Write the pre-action record (status `received`)."""
+        """Write the pre-action record (status `received`). Raises if the flush fails."""
         rec.args = redact_args(rec.args)
         self.records.append(rec)
         if flush:
-            await self.async_flush()
+            try:
+                await self.async_flush()
+            except Exception:
+                rec.decision = "deny"
+                rec.rule = "audit_unavailable"
+                rec.outcome = "audit_unavailable"
+                self._emit(rec)
+                raise
         else:
             self._schedule()
         return rec
@@ -116,8 +146,11 @@ class AuditLog:
         """Update the record with the outcome and emit the log line."""
         for key, value in changes.items():
             setattr(rec, key, value)
-        self._schedule()
         self._emit(rec)
+        try:
+            self._schedule()
+        except Exception:
+            _LOGGER.exception("Could not schedule audit save for record %s", rec.id)
 
     @callback
     def event(self, event: str, **fields: Any) -> AuditRecord:

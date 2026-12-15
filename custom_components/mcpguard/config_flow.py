@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import time as dt_time
 import logging
 from typing import Any
 from urllib.parse import urlsplit
@@ -36,7 +35,7 @@ from .const import (
     NAME,
 )
 from .policy.presets import PRESET_LOOK, PRESETS, apply_assignments, ensure_labels, preset_assignments
-from .policy.schema import default_policy_options
+from .policy.schema import default_policy_options, valid_hhmm
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -303,11 +302,7 @@ class McpGuardOptionsFlow(OptionsFlow):
 
 
 def _hhmm_ok(value: str) -> bool:
-    try:
-        dt_time.fromisoformat(value)
-    except ValueError:
-        return False
-    return True
+    return valid_hhmm(value)
 
 
 def list_ids(hass: HomeAssistant, entry_ids: list[str]) -> list[str]:

@@ -269,54 +269,57 @@ class AuthorizeView(HomeAssistantView):
             return not_found()
         q = request.query
 
-        def fail(reason: str, status: int = 400) -> web.Response:
+        def fail(error: str, desc: str, status: int = 400) -> web.Response:
             rt.audit.event(
                 "connection_request_rejected",
                 source_ip=client_ip(request),
-                detail={"reason": reason, "client_id": q.get("client_id", "")[:200]},
+                detail={"reason": desc, "error": error, "client_id": q.get("client_id", "")[:200]},
             )
-            return page("Cannot connect", f"<h1>Cannot connect</h1><p>{html.escape(reason)}</p>", status)
+            return oauth_error(error, desc, status)
 
         # Nothing below redirects to the client until the redirect URI is validated,
-        # so every error is shown on our own page (RFC 6749 §4.1.2.1).
+        # so every error is returned here as a machine-readable OAuth error
+        # (RFC 6749 §4.1.2.1).
         client_id = q.get("client_id", "")
         clients = rt.clients()
         if client_id not in clients:
-            return fail("This client is not allowed to connect.")
+            return fail("invalid_client", "This client is not allowed to connect.")
         if not client_id.startswith("https://"):
-            return fail("Client ID must be an HTTPS URL.")
+            return fail("invalid_client", "Client ID must be an HTTPS URL.")
         if not rt.limit_authorize_ip.hit(client_ip(request) or "?"):
             rt.notice("dropped_requests", "MCP Guard", "Connection requests were dropped by the rate limit.")
-            return fail("Too many connection requests. Try again later.", 429)
+            return fail("slow_down", "Too many connection requests. Try again later.", 429)
         if rt.policy is None:
-            return fail("MCP Guard's policy is invalid; fix it in Home Assistant first.", 503)
+            return fail(
+                "temporarily_unavailable", "MCP Guard's policy is invalid; fix it in Home Assistant first.", 503
+            )
 
         doc = await fetch_cimd(rt, client_id)
         if doc is None:
-            return fail("Could not fetch the client's metadata.")
+            return fail("invalid_client", "Could not fetch the client's metadata.")
         redirect_uri = q.get("redirect_uri", "")
         if not redirect_allowed(redirect_uri, list(doc.get("redirect_uris") or [])):
-            return fail("Redirect URI is not allowed for this client.")
+            return fail("invalid_request", "Redirect URI is not allowed for this client.")
         if q.get("response_type") != "code":
-            return fail("response_type must be code.")
+            return fail("unsupported_response_type", "response_type must be code.")
         challenge = q.get("code_challenge", "")
         if q.get("code_challenge_method") != "S256" or not 43 <= len(challenge) <= 128:
-            return fail("PKCE with S256 is required.")
+            return fail("invalid_request", "PKCE with S256 is required.")
         if not q.get("state"):
-            return fail("state is required.")
+            return fail("invalid_request", "state is required.")
         resource = q.get("resource")
-        if resource is not None and resource.rstrip("/") != rt.resource:
-            return fail("resource does not match this server.")
+        if resource is not None and resource != rt.resource:
+            return fail("invalid_target", "resource does not match this server.")
         scope = q.get("scope")
         if scope is not None and set(scope.split()) - {SCOPE}:
-            return fail("Unsupported scope.")
+            return fail("invalid_scope", "Unsupported scope.")
 
         _prune_requests(rt)
         if sum(1 for r in rt.requests.values() if r.status == "pending") >= MAX_OPEN_REQUESTS:
             rt.notice("dropped_requests", "MCP Guard", "Connection requests were dropped: too many open.")
-            return fail("Too many open connection requests. Try again in a few minutes.", 429)
+            return fail("slow_down", "Too many open connection requests. Try again in a few minutes.", 429)
         if not rt.broker.approvers():
-            return fail("No approver phones are configured.", 503)
+            return fail("temporarily_unavailable", "No approver phones are configured.", 503)
 
         info = clients[client_id]
         name = sanitize_text(doc.get("client_name") or info["name"]) or info["name"]
@@ -483,7 +486,7 @@ class TokenView(HomeAssistantView):
                 return oauth_error("invalid_grant", "redirect_uri mismatch")
             if not pkce_ok(str(form.get("code_verifier", "")), code["code_challenge"]):
                 return oauth_error("invalid_grant", "PKCE verification failed")
-            if resource is not None and str(resource).rstrip("/") != rt.resource:
+            if resource is not None and str(resource) != rt.resource:
                 return oauth_error("invalid_target", "resource does not match this server")
             conn = await rt.store.create_connection(
                 client_id=client_id,
@@ -501,16 +504,30 @@ class TokenView(HomeAssistantView):
                 approver=conn.approved_by,
                 source_ip=client_ip(request),
             )
-            rt.hass.bus.async_fire(
-                f"{DOMAIN}_connection", {"connection_id": conn.id, "client": conn.client_name, "change": "created"}
-            )
         elif grant == "refresh_token":
-            if resource is not None and str(resource).rstrip("/") != rt.resource:
+            if resource is not None and str(resource) != rt.resource:
                 return oauth_error("invalid_target", "resource does not match this server")
-            result = await rt.store.refresh(str(form.get("refresh_token", "")), client_id)
+            refresh_token = str(form.get("refresh_token", ""))
+            family = rt.store.refresh_family(refresh_token)
+            if family is not None and not rt.limit_token_family.hit(family):
+                return oauth_error("slow_down", "too many token requests", 429)
+            result = await rt.store.refresh(refresh_token, client_id)
             if isinstance(result, str):
                 if result == "reuse":
-                    rt.audit.event("refresh_token_reuse", detail={"client_id": client_id})
+                    reused = rt.store.connections.get(family) if family else None
+                    rt.audit.event(
+                        "refresh_token_reuse",
+                        connection_id=reused.id if reused else None,
+                        client=reused.client_name if reused else None,
+                        detail={"client_id": client_id},
+                    )
+                    if reused is not None:
+                        rt.audit.event(
+                            "connection_revoked",
+                            connection_id=reused.id,
+                            client=reused.client_name,
+                            detail={"via": "refresh_reuse", "client_id": client_id},
+                        )
                     rt.notice(
                         "refresh_reuse",
                         "MCP Guard: connection revoked",
@@ -546,8 +563,16 @@ class RevokeView(HomeAssistantView):
             return not_found()
         form = await request.post()
         value = str(form.get("token", ""))
-        if value and await rt.store.revoke_token(value):
-            rt.audit.event("connection_revoked", detail={"via": "oauth_revoke"})
+        if value:
+            conn = rt.store.token_connection(value)
+            was_live = conn is not None and not conn.revoked
+            if await rt.store.revoke_token(value) and was_live and conn is not None:
+                rt.audit.event(
+                    "connection_revoked",
+                    connection_id=conn.id,
+                    client=conn.client_name,
+                    detail={"via": "oauth_revoke"},
+                )
         return web.Response(status=200, headers=NO_STORE)  # RFC 7009: always 200
 
 

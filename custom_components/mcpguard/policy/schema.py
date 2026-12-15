@@ -7,7 +7,8 @@ Options are JSON in the config entry. Any validation failure raises
 from __future__ import annotations
 
 from datetime import time
-from typing import Any
+import re
+from typing import Any, cast
 
 import probatio as vol
 
@@ -46,8 +47,11 @@ class PolicyError(ValueError):
     """Options do not describe a valid policy."""
 
 
+_IDS_SCHEMA = vol.Schema([vol.All(str, vol.Length(min=1, max=255))])
+
+
 def _ids(value: Any) -> list[str]:
-    return vol.Schema([vol.All(str, vol.Length(min=1, max=255))])(value)
+    return cast(list[str], _IDS_SCHEMA(value))
 
 
 SELECTOR = vol.Schema(
@@ -78,12 +82,18 @@ PROFILE = vol.Schema(
 )
 
 
+_HHMM = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+def valid_hhmm(value: object) -> bool:
+    """Strict 24-hour HH:MM (00:00-23:59)."""
+    return isinstance(value, str) and _HHMM.fullmatch(value) is not None
+
+
 def _hhmm(value: Any) -> str:
-    try:
-        time.fromisoformat(str(value))
-    except ValueError as err:
-        raise vol.Invalid("expected HH:MM") from err
-    return str(value)
+    if not valid_hhmm(value):
+        raise vol.Invalid("expected HH:MM (00:00-23:59)")
+    return cast(str, value)
 
 
 OPTIONS = vol.Schema(
@@ -121,6 +131,23 @@ def _verb(raw: dict[str, Any] | None) -> dict[Tier, Selector]:
     return {Tier[k.upper()]: _selector(v) for k, v in (raw or {}).items()}
 
 
+def _merge_profile(parent: dict[str, Any], child: dict[str, Any]) -> dict[str, Any]:
+    """Merge a child profile over its resolved parent (§10.3).
+
+    `read` and `control` merge per tier key (child selector replaces the parent's
+    selector for that key); other fields, including lists, replace wholesale.
+    """
+    merged = dict(parent)
+    for key, value in child.items():
+        if key == "inherit":
+            continue
+        if key in ("read", "control") and isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = {**merged[key], **value}
+        else:
+            merged[key] = value
+    return merged
+
+
 def _resolve_inherit(profiles: dict[str, dict[str, Any]], name: str, seen: tuple[str, ...] = ()) -> dict[str, Any]:
     if name in seen:
         raise PolicyError(f"profile inheritance cycle: {' -> '.join((*seen, name))}")
@@ -130,10 +157,7 @@ def _resolve_inherit(profiles: dict[str, dict[str, Any]], name: str, seen: tuple
     parent = raw.get("inherit")
     if parent is None:
         return raw
-    merged = dict(_resolve_inherit(profiles, parent, (*seen, name)))
-    merged.update({k: v for k, v in raw.items() if k != "inherit"})
-    merged.pop("inherit", None)
-    return merged
+    return _merge_profile(_resolve_inherit(profiles, parent, (*seen, name)), raw)
 
 
 def parse_policy(options: dict[str, Any]) -> Policy:

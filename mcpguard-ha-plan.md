@@ -1054,22 +1054,24 @@ All are labelled `AI never` automatically.
 
 | Type | Payload | Returns |
 |---|---|---|
-| `mcpguard/proposals/list` | `{state?}` | proposals |
-| `mcpguard/proposals/decide` | `{id, decision: approve|reject}` | proposal |
-| `mcpguard/connections/list` | `{}` | connections (no tokens) |
-| `mcpguard/connections/revoke` | `{id}` | `{}` |
-| `mcpguard/connections/set_profile` | `{id, profile}` | connection |
-| `mcpguard/connections/requests/decide` | `{id, decision}` | request |
-| `mcpguard/tokens/create_static` | `{name, profile}` | `{token}` shown once |
-| `mcpguard/audit/query` | `{from?, to?, client?, decision?, entity_id?, limit≤500}` | records |
+| `mcpguard/profiles/list` | `{}` | `{profiles: [{name, ask_tier, tools}], clients: [{client_id, name, profile}]}` |
+| `mcpguard/connections/list` | `{}` | active connections (no tokens) |
+| `mcpguard/connections/revoke` | `{connection_id}` | `{}` |
+| `mcpguard/connections/set_profile` | `{connection_id, profile}` | connection |
+| `mcpguard/connections/requests/list` | `{}` | pending connection requests |
+| `mcpguard/connections/requests/decide` | `{request_id, decision: approve\|reject}` | request |
+| `mcpguard/tokens/create_static` | `{name, profile}` | `{connection_id, token}` shown once |
+| `mcpguard/audit/query` | `{since?, until?, client?, decision?, entity_id?, limit≤500}` | records newest first |
 | `mcpguard/policy/preview` | `{profile}` | entities by tier |
-| `mcpguard/subscribe` | `{}` | live events for the panel |
+| `mcpguard/subscribe` | `{}` | live change events for the panel (audit, prompt, connection, decision) |
+| `mcpguard/proposals/list` | `{state?}` | proposals (M4) |
+| `mcpguard/proposals/decide` | `{id, decision: approve\|reject}` | proposal (M4) |
 
 ### 14.5 Panel
 
-- Registered with `panel_custom`, `require_admin: true`, sidebar title "MCP Guard", icon `mdi:shield-key`.
-- Built as a single Lit/TypeScript web component bundled to `custom_components/mcpguard/panel/mcpguard-panel.js`; no external network requests.
-- Routes: `/mcpguard`, `/mcpguard/proposal/<id>`, `/mcpguard/connections`, `/mcpguard/activity`, `/mcpguard/permissions`.
+- Registered with `panel_custom`, `require_admin: true`, sidebar title "MCP Guard", icon `mdi:shield-key`; the static bundle is served at `/api/mcpguard/panel/mcpguard-panel.js`.
+- Built as a single Lit/TypeScript web component bundled to `custom_components/mcpguard/panel/mcpguard-panel.js`; no external network requests. Uses native Home Assistant components (`ha-card`, `ha-button`, `ha-alert`, `ha-dialog`, `ha-select`, `ha-spinner`, `ha-icon`) and theme CSS variables so it matches the active HA theme.
+- Routes: `/mcpguard`, `/mcpguard/proposal/<id>`, `/mcpguard/connections`, `/mcpguard/activity`, `/mcpguard/permissions`. Panel v1 covers Connections (pending connection requests, active connections, profile changes, revoke, static tokens), Activity (audit log with decision filter) and Permissions (profile read/control preview); proposal views arrive with M4.
 
 ### 14.6 Events fired
 
@@ -1149,11 +1151,11 @@ All persistence uses HA's `Store` helper (JSON under `.storage/`), versioned wit
 | Store key | Contents | Notes |
 |---|---|---|
 | `mcpguard.connections` | Connections, access- and refresh-token hashes, refresh families, static tokens | No plaintext tokens; survive restart (§7.7) |
-| `mcpguard.requests` | Open connection requests | Pruned on expiry |
+| `mcpguard.requests` | Open connection requests | Pruned on expiry; current M1 keeps these in memory (open decision) |
 | `mcpguard.proposals` | Proposals, last 1,000 terminal ones | Survive restart |
 | `mcpguard.idempotency` | Keys → results, 10-minute TTL | Pruned every minute |
 | `mcpguard.audit` | Ring buffer, 10,000 records | Written with debounce ≤ 2 s; pre-action records flushed immediately |
-| `mcpguard.cimd_cache` | Fetched client metadata, 24 h TTL | — |
+| `mcpguard.cimd_cache` | Fetched client metadata, 24 h TTL | Current M1 keeps this in memory (open decision) |
 
 Policy and settings live in the config entry's options.
 
@@ -1234,32 +1236,35 @@ mcpguard-ha/
 │   ├── config_flow.py         # config + options flows
 │   ├── http/
 │   │   ├── mcp_view.py
-│   │   ├── oauth.py           # metadata, authorize, token, revoke
-│   │   └── authorize_page.py  # HTML template, CSP
+│   │   └── oauth.py           # metadata, authorize page/script/status, token, revoke, CIMD
 │   ├── mcp/
 │   │   ├── protocol.py        # JSON-RPC, version negotiation
 │   │   └── tools.py           # schemas + dispatch
 │   ├── policy/
 │   │   ├── engine.py
 │   │   ├── presets.py
-│   │   └── schema.py          # voluptuous / JSON Schema for options
+│   │   └── schema.py          # probatio / JSON Schema for options
 │   ├── resolve.py
 │   ├── readfilter.py
 │   ├── approvals/
-│   │   ├── broker.py          # state machine
-│   │   ├── notify.py          # payloads, lifecycle replacements
+│   │   ├── broker.py          # state machine, payloads, lifecycle replacements
 │   │   └── words.py           # 256-word list
 │   ├── audit.py
 │   ├── store.py
 │   ├── websocket.py
 │   ├── switch.py
 │   ├── sensor.py
-│   ├── repairs.py
 │   ├── diagnostics.py
-│   ├── panel/mcpguard-panel.js   # built artifact
+│   ├── panel/
+│   │   ├── __init__.py        # panel_custom registration + asset view
+│   │   └── mcpguard-panel.js  # built artifact
 │   ├── strings.json
 │   └── translations/en.json
 ├── frontend/                  # Lit + TypeScript panel source, Vite build
+│   ├── package.json
+│   ├── tsconfig.json
+│   ├── vite.config.ts
+│   └── src/mcpguard-panel.ts
 ├── tests/
 │   ├── unit/
 │   ├── integration/           # pytest-homeassistant-custom-component
@@ -1278,13 +1283,13 @@ mcpguard-ha/
 {
   "domain": "mcpguard",
   "name": "MCP Guard",
-  "codeowners": ["@<github-user>"],
+  "codeowners": ["@1Michael23"],
   "config_flow": true,
   "single_config_entry": true,
-  "dependencies": ["http", "websocket_api", "frontend", "panel_custom", "mobile_app", "repairs"],
-  "after_dependencies": ["cloud", "search"],
-  "documentation": "https://github.com/<github-user>/mcpguard-ha",
-  "issue_tracker": "https://github.com/<github-user>/mcpguard-ha/issues",
+  "dependencies": ["http", "websocket_api", "mobile_app", "repairs", "frontend", "panel_custom"],
+  "after_dependencies": ["cloud", "recorder"],
+  "documentation": "https://github.com/1Michael23/mcpguard-ha",
+  "issue_tracker": "https://github.com/1Michael23/mcpguard-ha/issues",
   "integration_type": "service",
   "iot_class": "local_push",
   "requirements": [],
@@ -1299,10 +1304,10 @@ mcpguard-ha/
 | Language | Python 3.13 (HA's runtime) |
 | MCP protocol | Small stateless hand-written JSON-RPC handler in `mcp/protocol.py` (the spike's is about 100 lines); no `mcp` library (§17.5) |
 | HTTP | HA's aiohttp views |
-| Validation | `voluptuous` (HA convention) for options; JSON Schema for tool inputs |
-| Panel | Lit 3 + TypeScript, Vite, bundled single file |
+| Validation | `probatio` (HA's current validation library) for options; JSON Schema for tool inputs |
+| Panel | Lit 3 + TypeScript, Vite, bundled single file; Node in the Nix dev shell |
 | Tests | `pytest`, `pytest-homeassistant-custom-component`, `hypothesis` |
-| Lint/type | `ruff`, `mypy --strict` on non-HA-glue modules |
+| Lint/type | `ruff`, `mypy --strict` on non-HA-glue modules; `tsc --noEmit` for the panel |
 
 ### 19.4 Release
 
