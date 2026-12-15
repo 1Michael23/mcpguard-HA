@@ -12,7 +12,7 @@ The specification is `mcpguard-ha-plan.md`; milestone definitions live in its §
 | M0 Spike | ✅ Done. Results in `spike/README.md` §5, folded into the plan |
 | M1 Connect and read | 🟢 Real-instance reads accepted for claude.ai and Claude Code (2026-12-15); restart-survival and Claude desktop checks left for the next milestone burst |
 | M2 Preview release | 🟡 In progress (everything that doesn't need a real instance) |
-| M3 Allow-tier control | ⬜ |
+| M3 Allow-tier control | 🟡 Code complete and tested locally (2026-12-15); short real-instance check outstanding |
 | M4 Ask tier | ⬜ |
 | M5 Scripts and safety | ⬜ |
 | M6 Optional | ⬜ |
@@ -93,7 +93,9 @@ Remaining:
 
 ### Later
 
-- **M3 Allow-tier control:** `control`, target expansion (Q7), freezing, idempotency, control rate limits, and system-user service calls. Write B4–B8, B10, B13 and B19 first. Turn the Permissions "Control" section on for real (U4).
+- **M3 Allow-tier control (code complete 2026-12-15):** the `control` tool with the nine §9.6 actions; target expansion through HA's helper plus MCP Guard's own bounded group expansion (Q7 resolved); groups evaluated with their members; freezing hash in the audit `detail.target_hash`; idempotency keys per connection (replay/conflict audited); per-profile control rate limit; service calls one per domain with an explicit entity list as the MCP Guard system user. Asks are refused with `needs_approval` until M4. B2 (control half), B4–B8, B10, B13, B15 and B19 written first, then passing; `tests/integration/test_control.py` covers P2, values, denials, static tokens, kill switch, rate limit, service errors. Plan §9.6, §11.3, §11.5, §9.12 and Q7 updated (values are checked after policy, not before).
+  - **Real-instance check (ask first, at the next burst):** turn one allowed light on and off from claude.ai, confirm the logbook shows MCP Guard, try an `AI ask` plug (refused), and run the restart-survival check left from M1.
+  - Size: 5,734 raw lines of Python after M3 (+416). Decision 1 is now pressing.
 - **M4 Ask tier:** proposals, Pending tab (`/mcpguard/proposal/<id>`), quiet hours, batching, lifecycle notifications, B18, fatigue budget (R4).
 - **M5 Scripts and safety:** `run_script`, I7, B11, B12 and B26, options flow scripts allowlist, client mapping, policy import/export, external alert guidance. (Repairs and diagnostics already shipped in M1.)
 - **M6 Optional:** unchanged (plan §21).
@@ -105,7 +107,7 @@ Remaining:
 | U1 ✅ | The connector URL and the Claude/Claude Code instructions appear only once, on the config flow's final screen. The panel's empty state says "Connect Claude from the setup instructions", which can't be reopened. Add a "Connect a client" card (URL, copy button, both instructions) to Connections. **Done** | High | M2 |
 | U2 ✅ | The panel never shows that the kill switch is off. Add a status banner ("MCP Guard is off: every agent call is denied") with a toggle, and surface active repairs. **Done** (`mcpguard/status`, follows a renamed switch) | High | M2 |
 | U3 ✅ | Activity: Details is a raw JSON dump including nulls. The deny reason (`rule`) isn't put in words. Title and badge duplicate for events ("Connection created / Connection Created"). Only the decision filter exists; §6.3 also wants client, tool and entity filters plus JSON export. **Done:** labelled details, rule text, badges only for decisions, export. Client, tool and entity filters also done | Medium | M2 |
-| U4 🟡 | Permissions is one flat card grid. It won't scale to hundreds of entities and has no search or grouping by domain/area. It shows "Control access / Needs approval" although no control tool exists until M3. It doesn't say what is hidden and why. §6.3's links to HA's Entities page filtered by label are missing **Done (M2):** search, domain groups, hidden-by-reason card, label links, control-section caveat. **Left (M3):** real control section | Medium | M2 (labels/hiding), M3 (control) |
+| U4 🟡 | Permissions is one flat card grid. It won't scale to hundreds of entities and has no search or grouping by domain/area. It shows "Control access / Needs approval" although no control tool exists until M3. It doesn't say what is hidden and why. §6.3's links to HA's Entities page filtered by label are missing **Done (M2):** search, domain groups, hidden-by-reason card, label links, control-section caveat. Control section now describes real behaviour (M3). **Left:** per-entity control status once proposals exist (M4) | Medium | M2 (labels/hiding), M3 (control) |
 | U5 ✅ | Profile names appear raw (`claude_chat`, `log_agent`); show friendly names | Low | M2 |
 | U6 | The integration page shows "icon not available". Check HA 2026.12's support for brand images in custom integrations, otherwise submit to `home-assistant/brands` at release | Low | M2/M6 |
 | U7 | The server instructions and `TEXT["pending"]` tell agents to call `get_proposal`, which no profile exposes in M1. Generate the instructions from the tools actually available | Low | M3 |

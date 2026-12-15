@@ -39,8 +39,8 @@ Assistant, so its MCP endpoint is reachable at your Nabu Casa remote URL with no
   connector URL → Connect, then approve the code on your phone.
 - **Claude Code:**
   `claude mcp add --transport http mcpguard https://<your-instance>/api/mcpguard/mcp`
-- **Unattended agents:** create a read-only static token in the **MCP Guard** sidebar panel →
-  Connections.
+- **Unattended agents:** create a static token in the **MCP Guard** sidebar panel →
+  Connections. Static tokens never get approval prompts.
 
 The **MCP Guard** sidebar panel (admins only) shows connections, activity, and what each profile
 can read and control.

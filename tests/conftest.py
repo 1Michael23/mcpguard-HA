@@ -203,4 +203,36 @@ async def call(client: Any, token: str, name: str, arguments: dict[str, Any] | N
     return (await resp.json())["result"]
 
 
-__all__ = ["BASE", "RESOURCE", "Phone", "call", "challenge", "connect", "rpc", "started", "tap"]
+# Every service the `control` tool may call (§9.6), plus ones it must never call (B10, I3).
+CONTROL_SERVICES = {
+    "light": ("turn_on", "turn_off", "toggle"),
+    "switch": ("turn_on", "turn_off", "toggle"),
+    "fan": ("turn_on", "turn_off", "set_percentage"),
+    "climate": ("turn_on", "turn_off", "set_temperature", "set_hvac_mode", "set_fan_mode"),
+    "humidifier": ("turn_on", "turn_off", "set_humidity"),
+    "homeassistant": ("turn_on", "turn_off", "toggle"),
+    "lock": ("unlock",),
+}
+
+
+@pytest.fixture
+def services(hass: HomeAssistant) -> list[ServiceCall]:
+    """Fake services that record every call instead of touching devices."""
+    seen: list[ServiceCall] = []
+
+    async def record(call: ServiceCall) -> None:
+        seen.append(call)
+
+    for domain, names in CONTROL_SERVICES.items():
+        for name in names:
+            hass.services.async_register(domain, name, record)
+    return seen
+
+
+async def control(
+    client: Any, token: str, action: str, target: dict[str, Any], key: str = "key-00000001", **extra: Any
+) -> dict[str, Any]:
+    return await call(client, token, "control", {"action": action, "target": target, "idempotency_key": key, **extra})
+
+
+__all__ = ["BASE", "RESOURCE", "Phone", "call", "challenge", "connect", "control", "rpc", "started", "tap"]

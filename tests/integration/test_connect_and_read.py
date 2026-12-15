@@ -328,9 +328,9 @@ async def test_tools_list(hass: HomeAssistant, client: Any, phone: Phone) -> Non
     token = (await connect(hass, client, phone))["access_token"]
     tools = (await (await rpc(client, token, "tools/list")).json())["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert names == {"whoami", "list_entities", "get_state", "get_history", "list_areas"}
+    assert names == {"whoami", "list_entities", "get_state", "get_history", "list_areas", "control"}
     for t in tools:
-        assert t["annotations"]["readOnlyHint"] is True
+        assert t["annotations"]["readOnlyHint"] is (t["name"] != "control")
         assert t["inputSchema"]["additionalProperties"] is False
 
 
@@ -344,7 +344,8 @@ async def test_read_tools(hass: HomeAssistant, client: Any, phone: Phone) -> Non
     who = (await call(client, token, "whoami"))["structuredContent"]
     assert who["read"] == {"entities": 3, "domains": ["light", "sensor", "switch"]}
     assert (who["control"]["allow"], who["control"]["ask"]) == (1, 1)
-    assert who["approvals"]["available"] is True
+    assert who["control"]["available"] is True
+    assert who["approvals"]["available"] is False  # proposals arrive in M4; asks are refused
 
     listed = (await call(client, token, "list_entities"))["structuredContent"]
     rows = {r["entity_id"]: r for r in listed["entities"]}
@@ -393,8 +394,8 @@ async def test_read_tools(hass: HomeAssistant, client: Any, phone: Phone) -> Non
 @pytest.mark.usefixtures("home")
 async def test_tool_errors(hass: HomeAssistant, client: Any, phone: Phone) -> None:
     token = (await connect(hass, client, phone))["access_token"]
-    unknown = await rpc(client, token, "tools/call", {"name": "control", "arguments": {"action": "turn_on"}})
-    body = await unknown.json()  # not in M1
+    unknown = await rpc(client, token, "tools/call", {"name": "run_script", "arguments": {}})
+    body = await unknown.json()  # not until M5
     assert body["error"] == {"code": -32602, "message": "unknown tool"}
     assert "result" not in body
     bad = await call(client, token, "get_state", {"entity_ids": ["all"]})  # B1
@@ -435,10 +436,10 @@ async def test_every_call_audited(hass: HomeAssistant, client: Any, phone: Phone
     rt = hass.data[DOMAIN]
     before = sum(r.event == "tool_call" for r in rt.audit.records)
     await call(client, token, "get_state", {"entity_ids": ["light.office_lamp"]})
-    unknown = await rpc(client, token, "tools/call", {"name": "control", "arguments": {}})
+    unknown = await rpc(client, token, "tools/call", {"name": "run_script", "arguments": {}})
     assert (await unknown.json())["error"]["code"] == -32602
     calls = [r for r in rt.audit.records if r.event == "tool_call"][before:]
-    assert [(r.tool, r.outcome) for r in calls] == [("get_state", "ok"), ("control", "unknown_tool")]
+    assert [(r.tool, r.outcome) for r in calls] == [("get_state", "ok"), ("run_script", "unknown_tool")]
     assert calls[0].resolved_entities == ["light.office_lamp"]
     assert calls[0].client == "Claude" and calls[0].duration_ms is not None
 

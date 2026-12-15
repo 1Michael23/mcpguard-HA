@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import logging
@@ -87,6 +87,43 @@ class RateLimiter:
         return len(q)
 
 
+# §9.6: a repeated idempotency key returns the first result for this long.
+IDEMPOTENCY_SECONDS = 600
+IDEMPOTENCY_MAX = 1000
+
+
+@dataclass
+class IdempotentCall:
+    args_hash: str
+    expires: float
+    # (structuredContent, audit decision); None while the first call is still running.
+    result: tuple[dict[str, Any], str | None] | None = None
+
+
+class IdempotencyCache:
+    """First result per (connection, key), in memory, for IDEMPOTENCY_SECONDS (B19)."""
+
+    def __init__(self) -> None:
+        self._calls: OrderedDict[str, IdempotentCall] = OrderedDict()
+
+    def get(self, key: str) -> IdempotentCall | None:
+        now = time.monotonic()
+        while self._calls:
+            oldest = next(iter(self._calls.values()))
+            if oldest.expires > now and len(self._calls) <= IDEMPOTENCY_MAX:
+                break
+            self._calls.popitem(last=False)
+        return self._calls.get(key)
+
+    def start(self, key: str, args_hash: str) -> IdempotentCall:
+        entry = IdempotentCall(args_hash, time.monotonic() + IDEMPOTENCY_SECONDS)
+        self._calls[key] = entry
+        return entry
+
+    def forget(self, key: str) -> None:
+        self._calls.pop(key, None)
+
+
 @dataclass
 class CimdEntry:
     doc: dict[str, Any]
@@ -114,6 +151,9 @@ class Runtime:
     limit_mcp_conn: RateLimiter = field(default_factory=lambda: RateLimiter(60, 60))
     limit_read_conn: RateLimiter = field(default_factory=lambda: RateLimiter(60, 60))
     failed_auth: RateLimiter = field(default_factory=lambda: RateLimiter(100, 600))
+    # Per profile; the limit follows policy.limits.control_calls_per_hour at each call.
+    limit_control_profile: RateLimiter = field(default_factory=lambda: RateLimiter(30, 3600))
+    idempotency: IdempotencyCache = field(default_factory=IdempotencyCache)
     _last_notice: dict[str, float] = field(default_factory=dict)
     enabled_listeners: list[Callable[[], None]] = field(default_factory=list)
 

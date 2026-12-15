@@ -599,7 +599,9 @@ Returns the connection's profile and capabilities, so the agent does not probe.
 | `set_percentage` | fan | `fan.set_percentage` | 0–100 |
 | `set_humidity` | humidifier | `humidifier.set_humidity` | within entity's `min_humidity`/`max_humidity` |
 
-The resolved set is filtered to the action's domains (§11.5). If any entity's advertised range or mode list rejects `value`, the whole call is rejected before policy evaluation.
+The resolved set is filtered to the action's domains (§11.5). Policy is evaluated first; then, for an allowed set, an entity named explicitly whose domain the action does not cover, or whose advertised range or mode list rejects `value`, rejects the whole call. (Checking values only after policy means a denied entity never reveals its domain or attributes through an error message.)
+
+Until proposals exist (M4), an `ask` decision returns `{"status": "denied", "reason": "needs_approval"}` and is audited as `ask` / `approval_unavailable`; nothing runs. A service call that takes longer than 10 seconds is left to finish and reported as `done` with a note.
 
 **Outputs**
 
@@ -610,7 +612,7 @@ The resolved set is filtered to the action's domains (§11.5). If any entity's a
 {"status": "denied", "reason": "policy", "message": "Blocked by policy. Do not retry through other tools."}
 ```
 
-Repeating a call with the same `idempotency_key` within 10 minutes returns the first result unchanged.
+Repeating a call with the same `idempotency_key` within 10 minutes returns the first result unchanged. Keys are scoped to the connection and kept in memory; a replay is audited as `replay`, or `conflict` if the arguments differ (B19), and does not count against the control rate limit. Invalid calls are not remembered.
 
 ### 9.7 `run_script`
 
@@ -663,6 +665,7 @@ Reads HA's system log, redacts per §12.4, and caps at 200 lines.
 | `quiet_hours` | "Approvals are paused during quiet hours, so this was not sent. Try again later." |
 | `disabled` | "MCP Guard is switched off by the owner." |
 | `rate_limited` | "Too many requests. Wait before trying again." |
+| `needs_approval` | "This action needs the owner's approval, which this version of MCP Guard cannot request yet. Explain this to the user; they can do it in Home Assistant themselves." (until M4) |
 
 ---
 
@@ -798,9 +801,9 @@ Turn any target into an explicit, frozen list of entity IDs, check policy on tha
 
 ### 11.3 Expansion
 
-1. Call HA's target extraction helper (the same logic behind the `extract_from_target` WebSocket command) with group expansion enabled, yielding referenced entities from entity, device, area, floor and label targets, including sub-devices.
-2. Recursively expand helper groups (light, switch, fan groups) via their `entity_id` attribute, max depth 3, cycle-safe.
-3. Drop entities that are disabled or hidden by HA's registry.
+1. Call HA's target extraction helper (the same logic behind the `extract_from_target` WebSocket command) **without** group expansion, yielding referenced entities from device, area, floor and label targets, including sub-devices. Like HA, this skips configuration and diagnostic entities.
+2. Recursively expand helper groups (light, switch, fan groups and old-style `group.*`: any entity with an `entity_id` attribute list), max depth 3, cycle-safe. A fourth level leaves the target unresolved and the call is denied (B8). Q7: HA 2026.12's `expand_group` does expand helper groups, but with no depth limit, so MCP Guard expands them itself. Groups are never called; their members are. Groups in the action's domains (or named explicitly) are evaluated by policy alongside their members, so `AI never` on a group protects it.
+3. Drop entities that are disabled or hidden by HA's registry. Explicitly named entities that are missing, disabled or hidden are counted, not named.
 
 ### 11.4 Freezing
 
@@ -808,7 +811,7 @@ The resolved set, the action and the value are serialised canonically (sorted ke
 
 ### 11.5 Domain filtering
 
-Keep only entities whose domain is in the action's domain list (§9.6). This mirrors HA, which applies a domain's action only to that domain's entities.
+Keep only entities whose domain is in the action's domain list (§9.6). This mirrors HA, which applies a domain's action only to that domain's entities. Entities named explicitly are not filtered: they are evaluated as named, so an explicit lock denies the whole call (B2).
 
 ### 11.6 Re-resolution at commit
 
@@ -1405,7 +1408,7 @@ Sizes are relative (S ≈ a few evenings, M ≈ a couple of weekends, L ≈ seve
 | **M0 Spike** ✅ | S | Prove assumptions | **Done 2026-12-15** (`spike/README.md` §5). All criteria passed on HA 2026.12.2 with Nabu Casa and an iPhone. Carried forward: Android approval and receipts, non-approver tap (C8), Claude desktop, Claude Code through Nabu Casa |
 | **M1 Connect and read** 🟢 | L | Config flow (approvers, test prompt, presets, labels, URL); OAuth with phone consent, persisted tokens, PRM fallback; MCP endpoint; read tools; read filter; audit; panel v1 (Connections, Activity, Permissions); repairs, sensors, diagnostics | E2E steps 1–4 for reads from claude.ai and Claude Code via Nabu Casa; P1, P5, P6 tests pass; B27 passes. **Accepted 2026-12-15 on the real instance for reads from claude.ai and Claude Code** (`STATUS.md`). Restart survival (E2E step 4) and Claude desktop (Q11) are left for the next milestone test burst; C8 (Q10) deferred, still gating M4 |
 | **M2 Preview release** | S | README, LICENSE, SECURITY, CHANGELOG; `tests/bypass/` harness holding the existing B-cases; property-based normalisation tests; panel UX fixes for connecting clients, kill-switch status and activity (`STATUS.md` U1–U3); decisions on G6 and §16 | Read-only `0.1.0` installable from a custom repository; bypass cases relevant to M1 pass from `tests/bypass/` |
-| **M3 Allow-tier control** | M | `control`, resolution and expansion (Q7), freezing, idempotency, control rate limits, system-user service calls | P2 tests; B4–B8, B10, B13 and B19 written first and passing |
+| **M3 Allow-tier control** 🟡 | M | `control`, resolution and expansion (Q7), freezing, idempotency, control rate limits, system-user service calls | P2 tests; B4–B8, B10, B13 and B19 written first and passing. **Code complete 2026-12-15** (`STATUS.md`); real-instance check at the next test burst |
 | **M4 Ask tier** | L | Proposals, notifications, lifecycle, verification, panel Pending tab, quiet hours, batch | P3, P4 tests; B18; §20.4 passes on iOS and Android, including the non-approver tap (C8) |
 | **M5 Scripts and safety** | M | `run_script`, I7, options flow scripts allowlist, client mapping and policy import/export, external alert guidance | B11, B12 and B26 pass; the full bypass suite and E2E checklist pass |
 | **M6 Optional** | M | 2026-07-28 support (`server/discover`), in-chat elicitation, MCP Apps for the approval view (evaluate), static tokens UI polish, `get_logs`/log profile, Marketplace submission | Elicitation shown in claude.ai for confirm tier |
@@ -1424,7 +1427,7 @@ Sizes are relative (S ≈ a few evenings, M ≈ a couple of weekends, L ≈ seve
 | Q4 | Does `authenticationRequired` cover Apple Watch taps? If not, document it and offer "require phone" (no watch) as an option. | M4 |
 | Q5 | Which `mcp` library version does HA core ship, and is a hand-written JSON-RPC handler simpler? Elicitation in Claude needs 2026-07-28. | **Resolved (M0):** core ships none; `mcp` 2.3.0 comes with `mcp_server` only. Hand-written handler |
 | Q6 | Is the real client IP available through Nabu Casa for per-IP limits? | **Resolved (M0):** yes, but hosted Claude traffic rotates across Anthropic addresses, so limits are per token or client (§17.2) |
-| Q7 | Does HA's target extraction expand light, switch and fan helper groups with `expand_group`, or is the recursive fallback always needed? | M3 (target expansion) |
+| Q7 | Does HA's target extraction expand light, switch and fan helper groups with `expand_group`, or is the recursive fallback always needed? | **Resolved (M3):** HA 2026.12 expands helper groups, but without a depth limit; MCP Guard expands groups itself (§11.3) |
 | Q8 | Can related-entities search see through scripts that call other scripts, for I7? | M5 |
 | Q9 | Does Android send `mobile_app_notification_received`, honour `authenticationRequired`, and replace and clear by tag? | Before M4; needs an Android device (none on the real instance) |
 | Q10 | Is a tap from a device owned by a non-approver HA user rejected (C8)? | Deferred by the owner 2026-12-15; must pass before M4 |

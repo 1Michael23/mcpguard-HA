@@ -1,4 +1,4 @@
-const F = globalThis, H = F.ShadowRoot && (F.ShadyCSS === void 0 || F.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype, I = /* @__PURE__ */ Symbol(), G = /* @__PURE__ */ new WeakMap();
+const F = globalThis, H = F.ShadowRoot && (F.ShadyCSS === void 0 || F.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype, I = /* @__PURE__ */ Symbol(), B = /* @__PURE__ */ new WeakMap();
 let oe = class {
   constructor(e, t, i) {
     if (this._$cssResult$ = !0, i !== I) throw Error("CSSResult is not constructable. Use `unsafeCSS` or `css` instead.");
@@ -9,7 +9,7 @@ let oe = class {
     const t = this.t;
     if (H && e === void 0) {
       const i = t !== void 0 && t.length === 1;
-      i && (e = G.get(t)), e === void 0 && ((this.o = e = new CSSStyleSheet()).replaceSync(this.cssText), i && G.set(t, e));
+      i && (e = B.get(t)), e === void 0 && ((this.o = e = new CSSStyleSheet()).replaceSync(this.cssText), i && B.set(t, e));
     }
     return e;
   }
@@ -30,12 +30,12 @@ const pe = (a) => new oe(typeof a == "string" ? a : a + "", void 0, I), ue = (a,
     const i = document.createElement("style"), s = F.litNonce;
     s !== void 0 && i.setAttribute("nonce", s), i.textContent = t.cssText, a.appendChild(i);
   }
-}, B = H ? (a) => a : (a) => a instanceof CSSStyleSheet ? ((e) => {
+}, G = H ? (a) => a : (a) => a instanceof CSSStyleSheet ? ((e) => {
   let t = "";
   for (const i of e.cssRules) t += i.cssText;
   return pe(t);
 })(a) : a;
-const { is: fe, defineProperty: ve, getOwnPropertyDescriptor: me, getOwnPropertyNames: ge, getOwnPropertySymbols: ye, getPrototypeOf: be } = Object, M = globalThis, V = M.trustedTypes, $e = V ? V.emptyScript : "", we = M.reactiveElementPolyfillSupport, C = (a, e) => a, D = { toAttribute(a, e) {
+const { is: fe, defineProperty: ve, getOwnPropertyDescriptor: me, getOwnPropertyNames: ge, getOwnPropertySymbols: ye, getPrototypeOf: be } = Object, M = globalThis, V = M.trustedTypes, $e = V ? V.emptyScript : "", we = M.reactiveElementPolyfillSupport, S = (a, e) => a, D = { toAttribute(a, e) {
   switch (e) {
     case Boolean:
       a = a ? $e : null;
@@ -93,13 +93,13 @@ let $ = class extends HTMLElement {
     return this.elementProperties.get(e) ?? J;
   }
   static _$Ei() {
-    if (this.hasOwnProperty(C("elementProperties"))) return;
+    if (this.hasOwnProperty(S("elementProperties"))) return;
     const e = be(this);
     e.finalize(), e.l !== void 0 && (this.l = [...e.l]), this.elementProperties = new Map(e.elementProperties);
   }
   static finalize() {
-    if (this.hasOwnProperty(C("finalized"))) return;
-    if (this.finalized = !0, this._$Ei(), this.hasOwnProperty(C("properties"))) {
+    if (this.hasOwnProperty(S("finalized"))) return;
+    if (this.finalized = !0, this._$Ei(), this.hasOwnProperty(S("properties"))) {
       const t = this.properties, i = [...ge(t), ...ye(t)];
       for (const s of i) this.createProperty(s, t[s]);
     }
@@ -119,8 +119,8 @@ let $ = class extends HTMLElement {
     const t = [];
     if (Array.isArray(e)) {
       const i = new Set(e.flat(1 / 0).reverse());
-      for (const s of i) t.unshift(B(s));
-    } else e !== void 0 && t.push(B(e));
+      for (const s of i) t.unshift(G(s));
+    } else e !== void 0 && t.push(G(e));
     return t;
   }
   static _$Eu(e, t) {
@@ -246,7 +246,7 @@ let $ = class extends HTMLElement {
   firstUpdated(e) {
   }
 };
-$.elementStyles = [], $.shadowRootOptions = { mode: "open" }, $[C("elementProperties")] = /* @__PURE__ */ new Map(), $[C("finalized")] = /* @__PURE__ */ new Map(), we?.({ ReactiveElement: $ }), (M.reactiveElementVersions ??= []).push("2.1.2");
+$.elementStyles = [], $.shadowRootOptions = { mode: "open" }, $[S("elementProperties")] = /* @__PURE__ */ new Map(), $[S("finalized")] = /* @__PURE__ */ new Map(), we?.({ ReactiveElement: $ }), (M.reactiveElementVersions ??= []).push("2.1.2");
 const q = globalThis, K = (a) => a, O = q.trustedTypes, Z = O ? O.createPolicy("lit-html", { createHTML: (a) => a }) : void 0, le = "$lit$", v = `lit$${Math.random().toFixed(9).slice(2)}$`, ce = "?" + v, xe = `<${ce}>`, b = document, T = () => b.createComment(""), P = (a) => a === null || typeof a != "object" && typeof a != "function", j = Array.isArray, ke = (a) => j(a) || typeof a?.[Symbol.iterator] == "function", z = `[ 	
 \f\r]`, A = /<(?:(!--|\/[^a-zA-Z])|(\/?[a-zA-Z][^>\s]*)|(\/?$))/g, X = /-->/g, Q = />/g, m = RegExp(`>|${z}(?:([^\\s"'>=/]+)(${z}*=${z}*(?:[^ 	
 \f\r"'\`<>=]|("|')|))|$)`, "g"), Y = /'/g, ee = /"/g, de = /^(?:script|style|textarea|title)$/i, Ae = (a) => (e, ...t) => ({ _$litType$: a, strings: e, values: t }), n = Ae(1), x = /* @__PURE__ */ Symbol.for("lit-noChange"), l = /* @__PURE__ */ Symbol.for("lit-nothing"), te = /* @__PURE__ */ new WeakMap(), y = b.createTreeWalker(b, 129);
@@ -280,7 +280,7 @@ class R {
       if (s.nodeType === 1) {
         if (s.hasAttributes()) for (const d of s.getAttributeNames()) if (d.endsWith(le)) {
           const _ = p[o++], f = s.getAttribute(d).split(v), L = /([.?@])?(.*)/.exec(_);
-          c.push({ type: 1, index: r, name: L[2], strings: f, ctor: L[1] === "." ? Se : L[1] === "?" ? Te : L[1] === "@" ? Pe : U }), s.removeAttribute(d);
+          c.push({ type: 1, index: r, name: L[2], strings: f, ctor: L[1] === "." ? Ce : L[1] === "?" ? Te : L[1] === "@" ? Pe : U }), s.removeAttribute(d);
         } else d.startsWith(v) && (c.push({ type: 6, index: r }), s.removeAttribute(d));
         if (de.test(s.tagName)) {
           const d = s.textContent.split(v), _ = d.length - 1;
@@ -309,7 +309,7 @@ function k(a, e, t = a, i) {
   const r = P(e) ? void 0 : e._$litDirective$;
   return s?.constructor !== r && (s?._$AO?.(!1), r === void 0 ? s = void 0 : (s = new r(a), s._$AT(a, t, i)), i !== void 0 ? (t._$Co ??= [])[i] = s : t._$Cl = s), s !== void 0 && (e = k(a, s._$AS(a, e.values), s, i)), e;
 }
-class Ce {
+class Se {
   constructor(e, t) {
     this._$AV = [], this._$AN = void 0, this._$AD = e, this._$AM = t;
   }
@@ -371,7 +371,7 @@ class N {
     const { values: t, _$litType$: i } = e, s = typeof i == "number" ? this._$AC(e) : (i.el === void 0 && (i.el = R.createElement(he(i.h, i.h[0]), this.options)), i);
     if (this._$AH?._$AD === s) this._$AH.p(t);
     else {
-      const r = new Ce(s, this), o = r.u(this.options);
+      const r = new Se(s, this), o = r.u(this.options);
       r.p(t), this.T(o), this._$AH = r;
     }
   }
@@ -421,7 +421,7 @@ class U {
     e === l ? this.element.removeAttribute(this.name) : this.element.setAttribute(this.name, e ?? "");
   }
 }
-class Se extends U {
+class Ce extends U {
   constructor() {
     super(...arguments), this.type = 3;
   }
@@ -473,7 +473,7 @@ const Le = (a, e, t) => {
   return s._$AI(a), s;
 };
 const W = globalThis;
-class S extends $ {
+class C extends $ {
   constructor() {
     super(...arguments), this.renderOptions = { host: this }, this._$Do = void 0;
   }
@@ -495,9 +495,9 @@ class S extends $ {
     return x;
   }
 }
-S._$litElement$ = !0, S.finalized = !0, W.litElementHydrateSupport?.({ LitElement: S });
+C._$litElement$ = !0, C.finalized = !0, W.litElementHydrateSupport?.({ LitElement: C });
 const Fe = W.litElementPolyfillSupport;
-Fe?.({ LitElement: S });
+Fe?.({ LitElement: C });
 (W.litElementVersions ??= []).push("4.2.2");
 const ie = { allow: "Allowed", deny: "Denied", ask: "Asked" }, Oe = {
   automation: "mdi:robot",
@@ -546,7 +546,12 @@ const re = {
   rate_limit: "rate limited",
   policy_invalid: "policy invalid",
   profile_missing: "profile missing",
-  audit_unavailable: "audit storage unavailable"
+  audit_unavailable: "audit storage unavailable",
+  empty: "no entity matched",
+  group_depth: "groups nested too deep",
+  invariant: "always denied",
+  default: "not labelled",
+  "limit:entities_per_call": "too many entities in one call"
 };
 function ae(a) {
   return re[a] ? re[a] : a.startsWith("label:") ? `label ${a.slice(6).replaceAll("_", " ")}` : a.replaceAll("_", " ");
@@ -576,7 +581,7 @@ function w(a) {
   const e = a.replaceAll("_", " ").trim();
   return e ? e.charAt(0).toUpperCase() + e.slice(1) : a;
 }
-class He extends S {
+class He extends C {
   constructor() {
     super(), this._connected = !1, this._loadRequested = !1, this._seq = 0, this._liveGeneration = 0, this._liveReloadPending = !1, this._onLocation = () => {
       if (!this._connected) return;
@@ -1474,8 +1479,8 @@ class He extends S {
                   <div>
                     <h2 class="card-title">Control access</h2>
                     <p class="card-subtitle">
-                      What this profile will be allowed to switch. This version of MCP Guard has no control tools
-                      yet, so agents cannot change anything.
+                      What this profile can switch. Allowed entities change straight away. Entities that need
+                      approval are refused for now: approval prompts for actions arrive in a later version.
                     </p>
                   </div>
                 </div>

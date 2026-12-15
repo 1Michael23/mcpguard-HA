@@ -69,6 +69,7 @@ CONF_LIMITS: Final = "limits"
 CONF_APPROVALS: Final = "approvals"
 CONF_CLIENTS: Final = "clients"  # client_id -> {"name", "profile"}
 CONF_LABELS: Final = "labels"  # role -> label_id
+CONF_SYSTEM_USER: Final = "system_user_id"  # §7.9, in entry data
 CONF_EXTERNAL_URL: Final = "external_url"
 
 # Label roles (§10.2). Values are the label *names* the config flow creates.
@@ -140,6 +141,11 @@ TEXT: Final[dict[str, str]] = {
     "quiet_hours": "Approvals are paused during quiet hours, so this was not sent. Try again later.",
     "disabled": "MCP Guard is switched off by the owner.",
     "rate_limited": "Too many requests. Wait before trying again.",
+    # Until proposals exist (M4), an action that needs approval is refused, never run.
+    "needs_approval": (
+        "This action needs the owner's approval, which this version of MCP Guard cannot request yet. "
+        "Explain this to the user; they can do it in Home Assistant themselves."
+    ),
 }
 
 SERVER_INSTRUCTIONS: Final = (

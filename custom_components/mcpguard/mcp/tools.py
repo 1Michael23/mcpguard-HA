@@ -6,25 +6,38 @@ from HA are untrusted and only ever appear inside JSON fields (§12.3).
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import hashlib
 import json
+import math
 import time as _time
 from typing import TYPE_CHECKING, Any, cast
 
 import probatio as vol
 
-from homeassistant.core import State
+from homeassistant.core import Context, State
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar, floor_registry as fr
 from homeassistant.util import dt as dt_util
 
 from ..audit import AuditRecord
+from ..const import CONF_SYSTEM_USER, TEXT
 from ..facts import FactsBuilder
-from ..policy.engine import CONTROL, READ, EntityFacts, Profile, Tier, entity_tier, is_visible
+from ..policy.engine import CONTROL, READ, EntityFacts, Profile, Tier, entity_tier, evaluate, is_visible
 from ..policy.schema import profile_tools
 from ..readfilter import filter_attributes, sanitize_text, state_value
-from ..resolve import TargetError, normalise_entity_ids, reject_templates
+from ..resolve import (
+    TARGET_KEYS,
+    TargetError,
+    fingerprint,
+    normalise_entity_ids,
+    normalise_registry_ids,
+    reject_templates,
+    resolve_target,
+)
 
 if TYPE_CHECKING:
     from ..runtime import Runtime
@@ -36,6 +49,7 @@ class ToolError(Exception):
 
 
 READ_ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+WRITE_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}
 
 
 def tool_result(structured: dict[str, Any], summary: str | None = None, *, is_error: bool = False) -> dict[str, Any]:
@@ -168,10 +182,11 @@ async def _whoami(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> d
         "profile": profile.name,
         "tools": visible_tools(profile),
         "read": {"entities": len(visible), "domains": sorted({f.domain for _, f in visible})},
-        "control": {"allow": allow, "ask": ask, "available": False},
+        "control": {"allow": allow, "ask": ask, "available": "control" in visible_tools(profile)},
         "scripts": [s.entity_id for s in profile.scripts],
         "approvals": {
-            "available": ctx.ask_tier and bool(rt.broker.approvers()),
+            # Proposals arrive in M4: until then an ask is refused, never prompted.
+            "available": False,
             "expiry_seconds": rt.policy.approvals.expiry_seconds,
             "quiet_hours_now": bool(qh and qh.contains(dt_util.now().time())),
         },
@@ -179,7 +194,7 @@ async def _whoami(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> d
             "entities_per_call": rt.policy.limits.entities_per_call,
             "control_calls_per_hour": rt.policy.limits.control_calls_per_hour,
         },
-        "note": "Control tools are not available in this version of MCP Guard.",
+        "note": "Actions that need approval are refused in this version of MCP Guard; allowed actions run.",
     }
     return tool_result(out)
 
@@ -384,6 +399,209 @@ async def _list_areas(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) 
     return tool_result({"floors": out})
 
 
+# ---- control (§9.6) -----------------------------------------------------------------------
+
+SWITCHABLE = frozenset({"light", "switch", "fan", "climate", "humidifier"})
+SERVICE_TIMEOUT = 10.0
+TARGET_MAX = {"entity_id": 20, "area_id": 5, "device_id": 5, "label_id": 5, "floor_id": 2}
+
+
+@dataclass(frozen=True)
+class Action:
+    domains: frozenset[str]
+    service: str
+    field: str | None = None  # service data key for `value`
+    fixed: tuple[float, float] | None = None  # value range for every entity
+    attr_range: tuple[str, str] | None = None  # value range from each entity's attributes
+    attr_list: str | None = None  # value must be in this attribute list
+
+    def check(self, value: Any, state: State) -> str | None:
+        """Why `value` is not accepted by this entity, or None if it is (§9.6, B13)."""
+        if self.field is None:
+            return "this action takes no value" if value is not None else None
+        if value is None:
+            return "a value is required"
+        if self.attr_list is not None:
+            options = state.attributes.get(self.attr_list)
+            if not isinstance(value, str) or not isinstance(options, (list, tuple)):
+                return "this entity does not support it"
+            allowed = [str(o) for o in options]
+            return None if value in allowed else f"expected one of {', '.join(sanitize_text(o, 32) for o in allowed)}"
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return "a number is required"
+        if self.fixed is not None:
+            low, high = self.fixed
+        else:
+            assert self.attr_range is not None
+            low_raw, high_raw = (state.attributes.get(a) for a in self.attr_range)
+            if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (low_raw, high_raw)):
+                return "this entity does not support it"
+            low, high = float(low_raw), float(high_raw)  # type: ignore[arg-type]
+        return None if low <= value <= high else f"expected {low:g} to {high:g}"
+
+
+ACTIONS: dict[str, Action] = {
+    "turn_on": Action(SWITCHABLE, "turn_on"),
+    "turn_off": Action(SWITCHABLE, "turn_off"),
+    "set_brightness": Action(frozenset({"light"}), "turn_on", "brightness_pct", fixed=(1, 100)),
+    "set_color_temp": Action(
+        frozenset({"light"}),
+        "turn_on",
+        "color_temp_kelvin",
+        attr_range=("min_color_temp_kelvin", "max_color_temp_kelvin"),
+    ),
+    "set_temperature": Action(
+        frozenset({"climate"}), "set_temperature", "temperature", attr_range=("min_temp", "max_temp")
+    ),
+    "set_hvac_mode": Action(frozenset({"climate"}), "set_hvac_mode", "hvac_mode", attr_list="hvac_modes"),
+    "set_fan_mode": Action(frozenset({"climate"}), "set_fan_mode", "fan_mode", attr_list="fan_modes"),
+    "set_percentage": Action(frozenset({"fan"}), "set_percentage", "percentage", fixed=(0, 100)),
+    "set_humidity": Action(
+        frozenset({"humidifier"}), "set_humidity", "humidity", attr_range=("min_humidity", "max_humidity")
+    ),
+}
+
+
+def _control_target(value: Any) -> dict[str, list[str]]:
+    if not isinstance(value, dict) or not value:
+        raise vol.Invalid("target must be an object with at least one of " + ", ".join(TARGET_KEYS))
+    out: dict[str, list[str]] = {}
+    for key, raw in value.items():
+        if key not in TARGET_MAX:
+            raise vol.Invalid(f"unknown target key {sanitize_text(str(key), 32)}")
+        items = [raw] if isinstance(raw, str) else raw
+        if not isinstance(items, list):
+            raise vol.Invalid(f"{key} must be a list of strings")
+        try:
+            ids = normalise_entity_ids(items) if key == "entity_id" else normalise_registry_ids(items)
+        except TargetError as err:
+            raise vol.Invalid(f"{key}: {err}") from err
+        if len(ids) > TARGET_MAX[key]:
+            raise vol.Invalid(f"{key} takes at most {TARGET_MAX[key]} items")
+        if ids:
+            out[key] = ids
+    if not out:
+        raise vol.Invalid("target is empty")
+    return out
+
+
+def _control_value(value: Any) -> float | str:
+    if isinstance(value, str):
+        return reject_templates(value[:64])
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise vol.Invalid("value must be a number or a string")
+    return value
+
+
+def _denied(reason: str, text_key: str = "deny") -> dict[str, Any]:
+    return {"status": "denied", "reason": reason, "message": TEXT[text_key]}
+
+
+async def _control(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> dict[str, Any]:
+    rt, profile = ctx.rt, ctx.profile
+    assert profile is not None and rt.policy is not None
+    rec.idempotency_key = args["idempotency_key"]
+    key = f"{ctx.conn.id}:{args['idempotency_key']}"
+    canonical = json.dumps({k: v for k, v in args.items() if k not in ("idempotency_key", "reason")}, sort_keys=True)
+    args_hash = hashlib.sha256(canonical.encode()).hexdigest()
+    if (prev := rt.idempotency.get(key)) is not None:
+        if prev.result is None:
+            raise ToolError("A call with this idempotency_key is still running. Call again shortly.")
+        out, decision = prev.result
+        # B19: the first result, unchanged, whatever the arguments; a mismatch is audited as a conflict.
+        ctx.finish(rec, decision=decision, outcome="replay" if prev.args_hash == args_hash else "conflict")
+        return tool_result(out, is_error=out["status"] != "done")
+    rt.limit_control_profile.limit = rt.policy.limits.control_calls_per_hour
+    if not rt.limit_control_profile.hit(profile.name):
+        ctx.finish(rec, decision="deny", rule="rate_limit", outcome="rate_limited")
+        return tool_result(_denied("rate_limited", "rate_limited"), TEXT["rate_limited"], is_error=True)
+    entry = rt.idempotency.start(key, args_hash)
+    try:
+        out, decision = await _control_once(ctx, args, rec)
+    except BaseException:
+        rt.idempotency.forget(key)  # invalid calls and crashes are not remembered
+        raise
+    entry.result = (out, decision)
+    return tool_result(out, out.get("message"), is_error=out["status"] != "done")
+
+
+async def _control_once(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> tuple[dict[str, Any], str | None]:
+    rt, profile, policy, hass = ctx.rt, ctx.profile, ctx.rt.policy, ctx.rt.hass
+    assert profile is not None and policy is not None
+    name, value = args["action"], args.get("value")
+    action = ACTIONS[name]
+    res = resolve_target(hass, args["target"], action.domains)
+    rec.resolved_entities = res.entities
+    rec.detail["target_hash"] = fingerprint(name, value, res.entities)
+
+    def deny(rule: str | None, reason: str, text_key: str = "deny") -> tuple[dict[str, Any], str | None]:
+        ctx.finish(rec, decision="deny", rule=rule, outcome="denied")
+        return _denied(reason, text_key), "deny"
+
+    if res.too_deep:
+        return deny("group_depth", "policy")  # unresolved means denied (B8)
+    fb = FactsBuilder(hass)
+    decision = evaluate(
+        policy,
+        profile,
+        CONTROL,
+        [fb.facts(e) for e in [*res.entities, *res.groups]] if res.entities else [],
+        enabled=rt.enabled,
+        now=dt_util.now().time(),
+        allow_ask=ctx.ask_tier,
+    )
+    if decision.tier is Tier.DENY:
+        if decision.reason == "quiet_hours":
+            return deny(decision.rule, "quiet_hours", "quiet_hours")
+        if decision.reason == "disabled":
+            return deny("kill_switch", "disabled", "disabled")
+        return deny(decision.rule or decision.reason, "policy")
+    # Policy first, so a denied entity never reveals its domain or attributes. Everything below is allowed.
+    for eid in res.entities:
+        domain = eid.partition(".")[0]
+        if domain not in action.domains:
+            raise ToolError(f"{name} does not apply to {domain} entities ({eid}).")
+        state = hass.states.get(eid)
+        problem = action.check(value, state) if state else "the entity is unavailable"
+        if problem:
+            raise ToolError(f"Invalid value for {eid}: {problem}.")
+    if decision.tier is Tier.ASK:
+        ctx.finish(rec, decision="ask", rule=decision.rule, outcome="approval_unavailable")
+        return _denied("needs_approval", "needs_approval"), "ask"
+
+    user_id = rt.entry.data.get(CONF_SYSTEM_USER)
+    if not isinstance(user_id, str):
+        raise ToolError("MCP Guard has no Home Assistant user to act as; reload the integration.")
+    context = Context(user_id=user_id)  # §7.9: the logbook attributes the change to MCP Guard
+    by_domain: dict[str, list[str]] = {}
+    for eid in res.entities:
+        by_domain.setdefault(eid.partition(".")[0], []).append(eid)
+    done: list[str] = []
+    note = None
+    for domain, ids in sorted(by_domain.items()):
+        # P2/I4: the only target is an explicit list of entity IDs that passed policy.
+        data: dict[str, Any] = {"entity_id": ids}
+        if action.field is not None:
+            data[action.field] = value
+        try:
+            async with asyncio.timeout(SERVICE_TIMEOUT):
+                await asyncio.shield(
+                    hass.services.async_call(domain, action.service, data, blocking=True, context=context)
+                )
+        except TimeoutError:
+            note = "Home Assistant is still carrying this out; check the state shortly."
+        except HomeAssistantError as err:
+            message = sanitize_text(str(err) or type(err).__name__, 200)
+            ctx.finish(rec, decision="allow", rule=decision.rule, outcome="service_error", ha_result=message)
+            return {"status": "error", "entities": done, "message": message, "audit_id": rec.id}, "allow"
+        done.extend(ids)
+    ctx.finish(rec, decision="allow", rule=decision.rule, outcome="ok", ha_result="timeout" if note else "ok")
+    out: dict[str, Any] = {"status": "done", "entities": done, "audit_id": rec.id}
+    if note:
+        out["note"] = note
+    return out, "allow"
+
+
 # ---- registry --------------------------------------------------------------------------
 
 _NO_ARGS = vol.Schema({})
@@ -470,6 +688,50 @@ TOOLS: dict[str, Tool] = {
             ),
             handler=_get_history,
             annotations=READ_ANNOTATIONS,
+        ),
+        Tool(
+            name="control",
+            title="Control devices",
+            description=(
+                "Switch lights, switches, fans, climate and humidifiers, or set brightness, colour "
+                "temperature, temperature, modes, fan speed or humidity. Target entity IDs (preferred), "
+                "or areas, devices, labels or floors. Every target entity must be allowed for you, or the "
+                "whole call is denied. Use a new idempotency_key per intended action."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action", "target", "idempotency_key"],
+                "properties": {
+                    "action": {"enum": list(ACTIONS)},
+                    "target": {
+                        "type": "object",
+                        "properties": {
+                            key: {"type": "array", "items": {"type": "string"}, "maxItems": limit}
+                            for key, limit in TARGET_MAX.items()
+                        },
+                        "additionalProperties": False,
+                        "minProperties": 1,
+                    },
+                    "value": {
+                        "type": ["number", "string"],
+                        "description": "brightness 1-100, kelvin, temperature, mode, percentage or humidity",
+                    },
+                    "reason": {"type": "string", "maxLength": 200, "description": "Why, in a few words"},
+                    "idempotency_key": {"type": "string", "minLength": 8, "maxLength": 64},
+                },
+                "additionalProperties": False,
+            },
+            validator=vol.Schema(
+                {
+                    vol.Required("action"): vol.In(list(ACTIONS)),
+                    vol.Required("target"): _control_target,
+                    vol.Optional("value"): _control_value,
+                    vol.Optional("reason"): vol.All(str, vol.Length(max=200), reject_templates),
+                    vol.Required("idempotency_key"): vol.All(str, vol.Match(r"^[A-Za-z0-9_.:-]{8,64}$")),
+                }
+            ),
+            handler=_control,
+            annotations=WRITE_ANNOTATIONS,
         ),
         Tool(
             name="list_areas",

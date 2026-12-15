@@ -170,6 +170,11 @@ const RULE_TEXT: Record<string, string> = {
   policy_invalid: "policy invalid",
   profile_missing: "profile missing",
   audit_unavailable: "audit storage unavailable",
+  empty: "no entity matched",
+  group_depth: "groups nested too deep",
+  invariant: "always denied",
+  default: "not labelled",
+  "limit:entities_per_call": "too many entities in one call",
 };
 
 function ruleText(rule: string): string {
@@ -1473,8 +1478,8 @@ class McpGuardPanel extends LitElement {
                   <div>
                     <h2 class="card-title">Control access</h2>
                     <p class="card-subtitle">
-                      What this profile will be allowed to switch. This version of MCP Guard has no control tools
-                      yet, so agents cannot change anything.
+                      What this profile can switch. Allowed entities change straight away. Entities that need
+                      approval are refused for now: approval prompts for actions arrive in a later version.
                     </p>
                   </div>
                 </div>

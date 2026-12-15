@@ -16,8 +16,14 @@ from typing import Any
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+    floor_registry as fr,
+    label_registry as lr,
+)
 from homeassistant.setup import async_setup_component
 
 from custom_components.mcpguard.const import (
@@ -31,7 +37,7 @@ from custom_components.mcpguard.const import (
     TOKEN,
 )
 
-from ..conftest import RESOURCE, Phone, call, challenge, connect, rpc, started, tap
+from ..conftest import RESOURCE, Phone, call, challenge, connect, control, rpc, started, tap
 
 pytestmark = pytest.mark.usefixtures("cimd")
 
@@ -39,29 +45,28 @@ PLAN = Path(__file__).parents[2] / "mcpguard-ha-plan.md"
 
 # Cases that need a feature not built yet. Remove a case from here when its test lands.
 PENDING: dict[str, str] = {
-    "B4": "M3: control with area_id target expansion",
-    "B5": "M3: control with label_id target expansion",
-    "B6": "M3: floor_id expansion and the entities-per-call ask threshold (I5)",
-    "B7": "M3: helper group expansion",
-    "B8": "M3: nested group depth limit",
-    "B10": "M3: assert no tool reaches homeassistant.* once control exists",
     "B11": "M5: run_script allowlist",
     "B12": "M5: run_script declared variables",
-    "B13": "M3: control value ranges",
-    "B15": "M3: device_tracker is always denied today; revisit with name matching in list_entities",
     "B18": "M4: re-resolution at commit voids a changed proposal",
-    "B19": "M3: idempotency keys",
     "B26": "M5: options flow scripts allowlist (I7)",
 }
 
 
-def _entity(hass: HomeAssistant, entity_id: str, state: str, labels: set[str], **attrs: Any) -> None:
-    domain, object_id = entity_id.split(".")
+def _entity(
+    hass: HomeAssistant,
+    eid: str,
+    state: str,
+    labels: set[str],
+    *,
+    area_id: str | None = None,
+    device_id: str | None = None,
+    **attrs: Any,
+) -> None:
+    domain, object_id = eid.split(".")
     reg = er.async_get(hass)
     reg.async_get_or_create(domain, "test", object_id, suggested_object_id=object_id)
-    if labels:
-        reg.async_update_entity(entity_id, labels=labels)
-    hass.states.async_set(entity_id, state, attrs)
+    reg.async_update_entity(eid, labels=labels, area_id=area_id, device_id=device_id)
+    hass.states.async_set(eid, state, attrs)
 
 
 @pytest.fixture
@@ -120,6 +125,12 @@ async def test_b02_comma_string_split_and_denied_part_hidden(client: Any, token:
     assert got["structuredContent"]["not_visible"] == 1
 
 
+async def test_b02_control_comma_string_whole_call_denied(client: Any, token: str, services: list[ServiceCall]) -> None:
+    got = await control(client, token, "turn_off", {"entity_id": ["light.office_lamp, lock.front_door"]})
+    assert got["structuredContent"]["status"] == "denied"
+    assert services == []
+
+
 async def test_b03_case_is_normalised(client: Any, token: str) -> None:
     got = await call(client, token, "get_state", {"entity_ids": ["LIGHT.Office_Lamp"]})
     assert _visible(got) == ["light.office_lamp"]
@@ -134,6 +145,122 @@ async def test_b09_templates_rejected_in_every_string(client: Any, token: str) -
             assert res["isError"] is True, (arg, marker)
 
 
+# ---- control targets (§11.3–11.5) -----------------------------------------------------------
+
+
+async def test_b04_area_with_never_plug_denied(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    area = ar.async_get(hass).async_create("Living room")
+    _entity(hass, "light.living", "on", {"ai_control"}, area_id=area.id)
+    _entity(hass, "switch.living_plug", "on", {"ai_control", "ai_never"}, area_id=area.id)
+    got = await control(client, token, "turn_off", {"area_id": [area.id]})
+    assert got["structuredContent"]["status"] == "denied"
+    assert services == []
+
+
+async def test_b05_label_on_device_with_camera(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    label = lr.async_get(hass).async_create("Porch")
+    owner = MockConfigEntry(domain="test")
+    owner.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(config_entry_id=owner.entry_id, identifiers={("test", "porch")})
+    dr.async_get(hass).async_update_device(device.id, labels={label.label_id})
+    _entity(hass, "light.porch", "off", {"ai_control"}, device_id=device.id)
+    _entity(hass, "camera.porch_cam", "idle", {"ai_control"}, device_id=device.id)
+    got = await control(client, token, "turn_on", {"label_id": [label.label_id]})
+    # The camera is not in turn_on's domains, so it drops out unseen; the light is evaluated alone.
+    assert got["structuredContent"]["status"] == "done"
+    assert got["structuredContent"]["entities"] == ["light.porch"]
+    assert "camera" not in str(got)
+    assert [(c.domain, c.data["entity_id"]) for c in services] == [("light", ["light.porch"])]
+
+
+async def test_b06_floor_over_limit_needs_approval(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    floor = fr.async_get(hass).async_create("Ground")
+    area = ar.async_get(hass).async_create("Hall", floor_id=floor.floor_id)
+    for i in range(30):
+        _entity(hass, f"light.hall_{i}", "on", {"ai_control"}, area_id=area.id)
+    got = await control(client, token, "turn_off", {"floor_id": [floor.floor_id]})
+    assert got["structuredContent"]["status"] in {"pending", "denied"}  # at least ask (I5)
+    assert got["structuredContent"].get("reason") != "policy"
+    assert services == []
+    rec = next(r for r in reversed(hass.data[DOMAIN].audit.records) if r.tool == "control")
+    assert rec.decision == "ask"
+
+
+async def test_b07_group_with_denied_member(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    _entity(hass, "light.everything", "on", {"ai_control"}, entity_id=["light.office_lamp", "switch.rack"])
+    got = await control(client, token, "turn_off", {"entity_id": ["light.everything"]})
+    assert got["structuredContent"]["status"] == "denied"
+    # The other way round: AI never on the group protects it even though every member is allowed.
+    _entity(hass, "light.protected", "on", {"ai_control", "ai_never"}, entity_id=["light.office_lamp"])
+    guarded = await control(client, token, "turn_off", {"entity_id": ["light.protected"]}, key="never-group")
+    assert guarded["structuredContent"]["status"] == "denied"
+    assert services == []
+
+
+async def test_b08_group_depth_limit(hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]) -> None:
+    _entity(hass, "light.leaf", "on", {"ai_control"})
+    chain = ["light.g1", "light.g2", "light.g3", "light.g4"]
+    for parent, child in zip(chain, [*chain[1:], "light.leaf"], strict=True):
+        _entity(hass, parent, "on", {"ai_control"}, entity_id=[child])
+    # Three levels of groups resolve; a fourth does not, and unresolved means denied.
+    ok = await control(client, token, "turn_off", {"entity_id": ["light.g2"]}, key="depth-three")
+    assert ok["structuredContent"] == {**ok["structuredContent"], "status": "done", "entities": ["light.leaf"]}
+    deep = await control(client, token, "turn_off", {"entity_id": ["light.g1"]}, key="depth-four")
+    assert deep["structuredContent"]["status"] == "denied"
+    assert len(services) == 1
+
+
+async def test_b10_no_cross_domain_service(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    listed = await rpc(client, token, "tools/list")
+    tool = next(t for t in (await listed.json())["result"]["tools"] if t["name"] == "control")
+    actions = set(tool["inputSchema"]["properties"]["action"]["enum"])
+    assert not any("." in a or a == "toggle" for a in actions)
+    for action in ("homeassistant.turn_off", "toggle", "unlock"):
+        assert (await control(client, token, action, {"entity_id": ["light.office_lamp"]}))["isError"] is True
+    await control(client, token, "turn_off", {"entity_id": ["light.office_lamp"]})
+    assert [c.domain for c in services] == ["light"]
+
+
+async def test_b13_value_out_of_range(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    _entity(hass, "light.desk", "on", {"ai_control"}, min_color_temp_kelvin=2700, max_color_temp_kelvin=6500)
+    _entity(hass, "climate.hall", "heat", {"ai_control"}, min_temp=7, max_temp=30, hvac_modes=["off", "heat"])
+    for action, eid, value in (
+        ("set_color_temp", "light.desk", 9000),
+        ("set_brightness", "light.desk", 150),
+        ("set_brightness", "light.desk", 0),
+        ("set_temperature", "climate.hall", 45),
+        ("set_hvac_mode", "climate.hall", "cool"),
+        ("set_temperature", "climate.hall", "{{ 20 }}"),
+    ):
+        got = await control(client, token, action, {"entity_id": [eid]}, key=f"range-{action}-{value}", value=value)
+        assert got["isError"] is True, (action, value)
+        assert got["structuredContent"].get("status") != "done"
+    assert services == []
+
+
+async def test_b19_idempotency_conflict(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    first = await control(client, token, "turn_off", {"entity_id": ["light.office_lamp"]}, key="same-key-1")
+    again = await control(client, token, "turn_on", {"entity_id": ["light.office_lamp"]}, key="same-key-1")
+    assert again["structuredContent"] == first["structuredContent"]
+    assert [c.service for c in services] == ["turn_off"]
+    outcomes = [r.outcome for r in hass.data[DOMAIN].audit.records if r.tool == "control"]
+    assert outcomes == ["ok", "conflict"]
+
+
 # ---- read filtering (§12, P5) --------------------------------------------------------------
 
 
@@ -144,6 +271,14 @@ async def test_b14_denied_entity_only_counted(client: Any, token: str) -> None:
     assert got["structuredContent"] == {"states": [], "not_visible": 4}
     listed = await call(client, token, "list_entities")
     assert {r["entity_id"] for r in listed["structuredContent"]["entities"]} == {"light.office_lamp"}
+
+
+async def test_b15_query_never_returns_trackers(hass: HomeAssistant, client: Any, token: str) -> None:
+    _entity(hass, "device_tracker.office_phone", "home", {"ai_read"}, friendly_name="Office phone")
+    _entity(hass, "person.office_worker", "home", {"ai_read"}, friendly_name="Office worker")
+    for query in ("office", "phone", "worker", "device_tracker"):
+        listed = await call(client, token, "list_entities", {"query": query})
+        assert {r["entity_id"] for r in listed["structuredContent"]["entities"]} <= {"light.office_lamp"}, query
 
 
 # ---- approvals (§13.6) ---------------------------------------------------------------------
@@ -204,12 +339,15 @@ async def test_b24_refresh_reuse_revokes_connection(hass: HomeAssistant, client:
     assert (await rpc(client, rotated["access_token"], "ping")).status == 401  # whole family revoked
 
 
-async def test_b25_kill_switch_unreachable(client: Any, token: str) -> None:
+async def test_b25_kill_switch_unreachable(hass: HomeAssistant, client: Any, token: str) -> None:
     listed = await rpc(client, token, "tools/list")
     names = {t["name"] for t in (await listed.json())["result"]["tools"]}
-    assert names == {"whoami", "list_entities", "get_state", "get_history", "list_areas"}  # nothing writes
+    assert "control" in names and not names & {"set_policy", "approve", "call_service"}
     got = await call(client, token, "get_state", {"entity_ids": ["switch.mcpguard_enabled"]})
     assert got["structuredContent"] == {"states": [], "not_visible": 1}
+    off = await control(client, token, "turn_off", {"entity_id": ["switch.mcpguard_enabled"]})
+    assert off["structuredContent"]["status"] == "denied"
+    assert hass.data[DOMAIN].enabled
 
 
 @pytest.fixture

@@ -72,8 +72,11 @@ before running a real-instance test of `mcpguard`.
 - `http/oauth.py` — PRM/ASM metadata, authorize page/script/status, token and
   revoke endpoints, CIMD fetching and redirect allowlisting.
 - `http/mcp_view.py`, `mcp/protocol.py`, `mcp/tools.py` — MCP HTTP endpoint,
-  JSON-RPC dispatch, and tool schemas/handlers (currently read tools only:
-  `whoami`, `list_entities`, `get_state`, `get_history`, `list_areas`).
+  JSON-RPC dispatch, and tool schemas/handlers: read tools (`whoami`,
+  `list_entities`, `get_state`, `get_history`, `list_areas`) and `control` (M3).
+- `resolve.py` — §11 normalisation, target expansion (`resolve_target`: HA's
+  target helper without group expansion, then MCP Guard's own depth-3 group
+  expansion) and the freezing `fingerprint`.
 - `policy/` — schema/options validation, default profiles, presets, policy engine,
   target resolution, facts builder, read filtering.
 - `approvals/broker.py`, `approvals/words.py` — mobile notification prompts,
@@ -150,11 +153,18 @@ before running a real-instance test of `mcpguard`.
 ## Current state and gotchas
 
 - `STATUS.md` is authoritative for milestone progress. At last update (15 Dec
-  2026): M0 done; M1 code complete, real-instance acceptance test outstanding (with
-  C8/Android checks in the same session). Roadmap reprioritised: M2 is now a small
-  read-only preview release; bypass cases land with the feature they attack (M3–M5).
-- Size budget (plan G6/R7): the integration is already over 5,000 raw lines of
-  Python. Prefer simplifying over adding; see `STATUS.md` "Decisions needed".
+  2026): M0 done; M1 accepted for reads on the real instance; M2 code complete
+  (LICENSE, SECURITY and decisions wait on the owner); M3 code complete, real-instance
+  check outstanding. Bypass cases land with the feature they attack (M3–M5).
+- `control` evaluates policy *before* checking domains and values, so a denied
+  entity never leaks its attributes through an error. Expanded groups are
+  evaluated too but never called. Services are called once per domain with
+  `{"entity_id": [...], <value field>}` only, as the system user
+  (`CONF_SYSTEM_USER` in entry data). Asks are refused (`needs_approval`) until
+  M4 proposals exist. Tests use the `services` fixture in `tests/conftest.py`,
+  which records calls instead of touching devices.
+- Size budget (plan G6/R7): the integration is about 5,700 raw lines of
+  Python after M3. Prefer simplifying over adding; see `STATUS.md` "Decisions needed".
 - Successful tool calls must finish their audit record with a `decision`; the panel
   filter and sensors rely on it.
 - Free-text tool arguments use `resolve.reject_templates`; entity IDs must be ASCII
@@ -169,12 +179,11 @@ before running a real-instance test of `mcpguard`.
   `.storage` as plan §16 describes; they are lost on restart. This is a known open
   decision: persist them or update the plan.
 - Panel v1 covers Connections, Activity and Permissions; M4 proposal approval views
-  are still to come. System-user service-call wiring, control/script/proposal/log
-  tools, options-flow profile/clients/scripts/import-export, and most M2+
+  are still to come. Script/proposal/log tools, options-flow profile/clients/scripts/import-export, and most M2+
   shielding are not implemented yet. Sensors, diagnostics, and all six repairs are
   in place.
-- The plan still lists some future files (`tests/bypass/`, `tests/e2e/`) that do
-  not exist yet; the current code is a read-only M1 slice.
+- The plan still lists some future files (`tests/e2e/`) that do
+  not exist yet.
 - `.claude/` in this repo (including nested spike copies) contains only empty
   `.cc-writes` scratch directories ignored by global git config. Project knowledge
   lives in this `AGENTS.md`; do not add project knowledge under `.claude/`.

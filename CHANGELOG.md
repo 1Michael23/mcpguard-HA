@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased] — 0.1.0 (M1 Connect and read)
 
+### Added (M3, allow-tier control)
+
+- `control` tool: turn on/off, brightness, colour temperature, temperature, HVAC and fan modes,
+  fan speed and humidity for lights, switches, fans, climate and humidifiers. Targets may be
+  entities, areas, devices, labels or floors; MCP Guard expands them (groups up to three levels)
+  and calls Home Assistant only with an explicit list of allowed entity IDs, as its own user.
+- Idempotency keys, a per-profile control rate limit, and values checked against each entity's
+  advertised range. Actions that need approval are refused until approvals arrive (M4).
+
 ### Added
 
 - OAuth 2.1 with PKCE S256 and Client ID Metadata Documents, with two-word phone consent for new

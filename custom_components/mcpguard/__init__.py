@@ -27,6 +27,7 @@ from .const import (
     CONF_APPROVER_DEVICES,
     CONF_EXTERNAL_URL,
     CONF_PANEL_APPROVERS,
+    CONF_SYSTEM_USER,
     DOMAIN,
     MIN_HA_VERSION,
     NAME,
@@ -41,7 +42,6 @@ _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
 VIEWS_REGISTERED = f"{DOMAIN}_views"
-CONF_SYSTEM_USER = "system_user_id"
 
 type McpGuardConfigEntry = ConfigEntry[Runtime]
 
