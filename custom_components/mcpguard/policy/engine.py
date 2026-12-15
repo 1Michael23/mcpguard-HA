@@ -112,6 +112,8 @@ class Limits:
 
 @dataclass(frozen=True, slots=True)
 class QuietHours:
+    """Built-in schedule for Quiet mode (§10.8): the mode switches at `start` and `end`."""
+
     start: time
     end: time
 
@@ -126,6 +128,7 @@ class Approvals:
     expiry_seconds: int = 300
     quiet_hours: QuietHours | None = None
     batch_max_actions: int = 5
+    unlock_hours: int = 2  # §10.8: how long an unlock tap opens one connection
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,13 +136,14 @@ class Policy:
     profiles: dict[str, Profile]
     never_labels: frozenset[str]
     limits: Limits = Limits()
+    anytime_labels: frozenset[str] = frozenset()  # §10.8: usable while a connection is locked
     approvals: Approvals = Approvals()
 
 
 @dataclass(frozen=True, slots=True)
 class Decision:
     tier: Tier
-    reason: str  # "policy" | "disabled" | "empty" | "quiet_hours" | "no_ask_tier" | "ok" | "no_policy"
+    reason: str  # "policy" | "disabled" | "empty" | "quiet" | "no_ask_tier" | "ok" | "no_policy"
     rule: str | None = None
     entity_tiers: dict[str, Tier] = field(default_factory=dict)
 
@@ -165,18 +169,26 @@ def deny_reason(policy: Policy, rule: str, e: EntityFacts) -> str:
         if e.labels & policy.never_labels:
             return "never_label"
         return "denied_domain"
+    if rule == "locked":
+        return "locked"
     return "unlabelled" if rule == "default" else "profile_rule"
 
 
-def entity_tier(policy: Policy, profile: Profile, verb: str, e: EntityFacts) -> tuple[Tier, str]:
+def entity_tier(
+    policy: Policy, profile: Profile, verb: str, e: EntityFacts, *, locked: bool = False
+) -> tuple[Tier, str]:
     """Tier for one entity: default deny; last matching rule in allow, ask, deny order wins.
 
     Control applies only to visible entities: a denied read also denies control,
     with rule `read_denied` (§12.1). Agents can never act on what they cannot see.
+    A locked connection (§10.8) only reaches `AI anytime` entities; the label never
+    widens what the profile allows.
     """
     if is_invariant_denied(e, policy.never_labels):
         return Tier.DENY, "invariant"
-    if verb == CONTROL and entity_tier(policy, profile, READ, e)[0] is Tier.DENY:
+    if locked and not e.labels & policy.anytime_labels:
+        return Tier.DENY, "locked"
+    if verb == CONTROL and entity_tier(policy, profile, READ, e, locked=locked)[0] is Tier.DENY:
         return Tier.DENY, "read_denied"
     tier, rule = Tier.DENY, "default"
     for t in (Tier.ALLOW, Tier.ASK, Tier.DENY):
@@ -186,11 +198,11 @@ def entity_tier(policy: Policy, profile: Profile, verb: str, e: EntityFacts) -> 
     return tier, rule
 
 
-def is_visible(policy: Policy | None, profile: Profile, e: EntityFacts) -> bool:
+def is_visible(policy: Policy | None, profile: Profile, e: EntityFacts, *, locked: bool = False) -> bool:
     """§12.1: visible if the read tier is allow or ask."""
     if policy is None:
         return False
-    return entity_tier(policy, profile, READ, e)[0] is not Tier.DENY
+    return entity_tier(policy, profile, READ, e, locked=locked)[0] is not Tier.DENY
 
 
 def evaluate(
@@ -200,13 +212,15 @@ def evaluate(
     entities: Iterable[EntityFacts],
     *,
     enabled: bool,
-    now: time,
+    quiet: bool = False,
+    locked: bool = False,
     allow_ask: bool = True,
 ) -> Decision:
     """§10.6: the strictest tier across the resolved set, plus invariants I5, I6, I8.
 
     Static tokens pass `allow_ask=False` (§7.8): ASK becomes DENY even if the
-    profile later gains an ask tier.
+    profile later gains an ask tier. `locked` limits the set to `AI anytime` entities and
+    `quiet` (Quiet mode) turns asks into denies, because nobody is there to approve (§10.8).
     """
     if not enabled:
         return Decision(Tier.DENY, "disabled")
@@ -219,7 +233,7 @@ def evaluate(
     tiers: dict[str, Tier] = {}
     worst, worst_rule = Tier.ALLOW, None
     for e in ents:
-        t, rule = entity_tier(policy, profile, verb, e)
+        t, rule = entity_tier(policy, profile, verb, e, locked=locked)
         tiers[e.entity_id] = t
         if worst_rule is None or t > worst:
             worst, worst_rule = t, rule
@@ -232,7 +246,6 @@ def evaluate(
     if decision is Tier.ASK:
         if not profile.ask_tier or not allow_ask:
             return Decision(Tier.DENY, "no_ask_tier", worst_rule, tiers)
-        qh = policy.approvals.quiet_hours
-        if qh is not None and qh.contains(now):
-            return Decision(Tier.DENY, "quiet_hours", worst_rule, tiers)
+        if quiet:
+            return Decision(Tier.DENY, "quiet", worst_rule, tiers)
     return Decision(decision, reason, worst_rule, tiers)

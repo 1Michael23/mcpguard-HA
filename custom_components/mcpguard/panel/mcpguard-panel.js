@@ -1,15 +1,15 @@
-const q = globalThis, X = q.ShadowRoot && (q.ShadyCSS === void 0 || q.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype, Z = /* @__PURE__ */ Symbol(), ae = /* @__PURE__ */ new WeakMap();
-let ke = class {
+const W = globalThis, Z = W.ShadowRoot && (W.ShadyCSS === void 0 || W.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype, ee = /* @__PURE__ */ Symbol(), oe = /* @__PURE__ */ new WeakMap();
+let Se = class {
   constructor(e, t, i) {
-    if (this._$cssResult$ = !0, i !== Z) throw Error("CSSResult is not constructable. Use `unsafeCSS` or `css` instead.");
+    if (this._$cssResult$ = !0, i !== ee) throw Error("CSSResult is not constructable. Use `unsafeCSS` or `css` instead.");
     this.cssText = e, this.t = t;
   }
   get styleSheet() {
     let e = this.o;
     const t = this.t;
-    if (X && e === void 0) {
+    if (Z && e === void 0) {
       const i = t !== void 0 && t.length === 1;
-      i && (e = ae.get(t)), e === void 0 && ((this.o = e = new CSSStyleSheet()).replaceSync(this.cssText), i && ae.set(t, e));
+      i && (e = oe.get(t)), e === void 0 && ((this.o = e = new CSSStyleSheet()).replaceSync(this.cssText), i && oe.set(t, e));
     }
     return e;
   }
@@ -17,28 +17,28 @@ let ke = class {
     return this.cssText;
   }
 };
-const Te = (n) => new ke(typeof n == "string" ? n : n + "", void 0, Z), Q = (n, ...e) => {
+const Le = (n) => new Se(typeof n == "string" ? n : n + "", void 0, ee), te = (n, ...e) => {
   const t = n.length === 1 ? n[0] : e.reduce((i, s, a) => i + ((r) => {
     if (r._$cssResult$ === !0) return r.cssText;
     if (typeof r == "number") return r;
     throw Error("Value passed to 'css' function must be a 'css' function result: " + r + ". Use 'unsafeCSS' to pass non-literal values, but take care to ensure page security.");
   })(s) + n[a + 1], n[0]);
-  return new ke(t, n, Z);
-}, Re = (n, e) => {
-  if (X) n.adoptedStyleSheets = e.map((t) => t instanceof CSSStyleSheet ? t : t.styleSheet);
+  return new Se(t, n, ee);
+}, Ne = (n, e) => {
+  if (Z) n.adoptedStyleSheets = e.map((t) => t instanceof CSSStyleSheet ? t : t.styleSheet);
   else for (const t of e) {
-    const i = document.createElement("style"), s = q.litNonce;
+    const i = document.createElement("style"), s = W.litNonce;
     s !== void 0 && i.setAttribute("nonce", s), i.textContent = t.cssText, n.appendChild(i);
   }
-}, re = X ? (n) => n : (n) => n instanceof CSSStyleSheet ? ((e) => {
+}, ne = Z ? (n) => n : (n) => n instanceof CSSStyleSheet ? ((e) => {
   let t = "";
   for (const i of e.cssRules) t += i.cssText;
-  return Te(t);
+  return Le(t);
 })(n) : n;
-const { is: Ne, defineProperty: Le, getOwnPropertyDescriptor: Fe, getOwnPropertyNames: Oe, getOwnPropertySymbols: ze, getPrototypeOf: De } = Object, W = globalThis, oe = W.trustedTypes, Ie = oe ? oe.emptyScript : "", Me = W.reactiveElementPolyfillSupport, L = (n, e) => n, Y = { toAttribute(n, e) {
+const { is: Fe, defineProperty: Oe, getOwnPropertyDescriptor: ze, getOwnPropertyNames: De, getOwnPropertySymbols: Me, getPrototypeOf: Ie } = Object, G = globalThis, le = G.trustedTypes, Ue = le ? le.emptyScript : "", qe = G.reactiveElementPolyfillSupport, F = (n, e) => n, Q = { toAttribute(n, e) {
   switch (e) {
     case Boolean:
-      n = n ? Ie : null;
+      n = n ? Ue : null;
       break;
     case Object:
     case Array:
@@ -63,44 +63,44 @@ const { is: Ne, defineProperty: Le, getOwnPropertyDescriptor: Fe, getOwnProperty
       }
   }
   return t;
-} }, Ae = (n, e) => !Ne(n, e), ne = { attribute: !0, type: String, converter: Y, reflect: !1, useDefault: !1, hasChanged: Ae };
-Symbol.metadata ??= /* @__PURE__ */ Symbol("metadata"), W.litPropertyMetadata ??= /* @__PURE__ */ new WeakMap();
-let E = class extends HTMLElement {
+} }, Ee = (n, e) => !Fe(n, e), ce = { attribute: !0, type: String, converter: Q, reflect: !1, useDefault: !1, hasChanged: Ee };
+Symbol.metadata ??= /* @__PURE__ */ Symbol("metadata"), G.litPropertyMetadata ??= /* @__PURE__ */ new WeakMap();
+let C = class extends HTMLElement {
   static addInitializer(e) {
     this._$Ei(), (this.l ??= []).push(e);
   }
   static get observedAttributes() {
     return this.finalize(), this._$Eh && [...this._$Eh.keys()];
   }
-  static createProperty(e, t = ne) {
+  static createProperty(e, t = ce) {
     if (t.state && (t.attribute = !1), this._$Ei(), this.prototype.hasOwnProperty(e) && ((t = Object.create(t)).wrapped = !0), this.elementProperties.set(e, t), !t.noAccessor) {
       const i = /* @__PURE__ */ Symbol(), s = this.getPropertyDescriptor(e, i, t);
-      s !== void 0 && Le(this.prototype, e, s);
+      s !== void 0 && Oe(this.prototype, e, s);
     }
   }
   static getPropertyDescriptor(e, t, i) {
-    const { get: s, set: a } = Fe(this.prototype, e) ?? { get() {
+    const { get: s, set: a } = ze(this.prototype, e) ?? { get() {
       return this[t];
     }, set(r) {
       this[t] = r;
     } };
     return { get: s, set(r) {
-      const h = s?.call(this);
-      a?.call(this, r), this.requestUpdate(e, h, i);
+      const d = s?.call(this);
+      a?.call(this, r), this.requestUpdate(e, d, i);
     }, configurable: !0, enumerable: !0 };
   }
   static getPropertyOptions(e) {
-    return this.elementProperties.get(e) ?? ne;
+    return this.elementProperties.get(e) ?? ce;
   }
   static _$Ei() {
-    if (this.hasOwnProperty(L("elementProperties"))) return;
-    const e = De(this);
+    if (this.hasOwnProperty(F("elementProperties"))) return;
+    const e = Ie(this);
     e.finalize(), e.l !== void 0 && (this.l = [...e.l]), this.elementProperties = new Map(e.elementProperties);
   }
   static finalize() {
-    if (this.hasOwnProperty(L("finalized"))) return;
-    if (this.finalized = !0, this._$Ei(), this.hasOwnProperty(L("properties"))) {
-      const t = this.properties, i = [...Oe(t), ...ze(t)];
+    if (this.hasOwnProperty(F("finalized"))) return;
+    if (this.finalized = !0, this._$Ei(), this.hasOwnProperty(F("properties"))) {
+      const t = this.properties, i = [...De(t), ...Me(t)];
       for (const s of i) this.createProperty(s, t[s]);
     }
     const e = this[Symbol.metadata];
@@ -119,8 +119,8 @@ let E = class extends HTMLElement {
     const t = [];
     if (Array.isArray(e)) {
       const i = new Set(e.flat(1 / 0).reverse());
-      for (const s of i) t.unshift(re(s));
-    } else e !== void 0 && t.push(re(e));
+      for (const s of i) t.unshift(ne(s));
+    } else e !== void 0 && t.push(ne(e));
     return t;
   }
   static _$Eu(e, t) {
@@ -146,7 +146,7 @@ let E = class extends HTMLElement {
   }
   createRenderRoot() {
     const e = this.shadowRoot ?? this.attachShadow(this.constructor.shadowRootOptions);
-    return Re(e, this.constructor.elementStyles), e;
+    return Ne(e, this.constructor.elementStyles), e;
   }
   connectedCallback() {
     this.renderRoot ??= this.createRenderRoot(), this.enableUpdating(!0), this._$EO?.forEach((e) => e.hostConnected?.());
@@ -162,23 +162,23 @@ let E = class extends HTMLElement {
   _$ET(e, t) {
     const i = this.constructor.elementProperties.get(e), s = this.constructor._$Eu(e, i);
     if (s !== void 0 && i.reflect === !0) {
-      const a = (i.converter?.toAttribute !== void 0 ? i.converter : Y).toAttribute(t, i.type);
+      const a = (i.converter?.toAttribute !== void 0 ? i.converter : Q).toAttribute(t, i.type);
       this._$Em = e, a == null ? this.removeAttribute(s) : this.setAttribute(s, a), this._$Em = null;
     }
   }
   _$AK(e, t) {
     const i = this.constructor, s = i._$Eh.get(e);
     if (s !== void 0 && this._$Em !== s) {
-      const a = i.getPropertyOptions(s), r = typeof a.converter == "function" ? { fromAttribute: a.converter } : a.converter?.fromAttribute !== void 0 ? a.converter : Y;
+      const a = i.getPropertyOptions(s), r = typeof a.converter == "function" ? { fromAttribute: a.converter } : a.converter?.fromAttribute !== void 0 ? a.converter : Q;
       this._$Em = s;
-      const h = r.fromAttribute(t, a.type);
-      this[s] = h ?? this._$Ej?.get(s) ?? h, this._$Em = null;
+      const d = r.fromAttribute(t, a.type);
+      this[s] = d ?? this._$Ej?.get(s) ?? d, this._$Em = null;
     }
   }
   requestUpdate(e, t, i, s = !1, a) {
     if (e !== void 0) {
       const r = this.constructor;
-      if (s === !1 && (a = this[e]), i ??= r.getPropertyOptions(e), !((i.hasChanged ?? Ae)(a, t) || i.useDefault && i.reflect && a === this._$Ej?.get(e) && !this.hasAttribute(r._$Eu(e, i)))) return;
+      if (s === !1 && (a = this[e]), i ??= r.getPropertyOptions(e), !((i.hasChanged ?? Ee)(a, t) || i.useDefault && i.reflect && a === this._$Ej?.get(e) && !this.hasAttribute(r._$Eu(e, i)))) return;
       this.C(e, t, i);
     }
     this.isUpdatePending === !1 && (this._$ES = this._$EP());
@@ -208,8 +208,8 @@ let E = class extends HTMLElement {
       }
       const i = this.constructor.elementProperties;
       if (i.size > 0) for (const [s, a] of i) {
-        const { wrapped: r } = a, h = this[s];
-        r !== !0 || this._$AL.has(s) || h === void 0 || this.C(s, void 0, a, h);
+        const { wrapped: r } = a, d = this[s];
+        r !== !0 || this._$AL.has(s) || d === void 0 || this.C(s, void 0, a, d);
       }
     }
     let e = !1;
@@ -246,70 +246,70 @@ let E = class extends HTMLElement {
   firstUpdated(e) {
   }
 };
-E.elementStyles = [], E.shadowRootOptions = { mode: "open" }, E[L("elementProperties")] = /* @__PURE__ */ new Map(), E[L("finalized")] = /* @__PURE__ */ new Map(), Me?.({ ReactiveElement: E }), (W.reactiveElementVersions ??= []).push("2.1.2");
-const ee = globalThis, le = (n) => n, H = ee.trustedTypes, ce = H ? H.createPolicy("lit-html", { createHTML: (n) => n }) : void 0, Se = "$lit$", x = `lit$${Math.random().toFixed(9).slice(2)}$`, Ee = "?" + x, Ue = `<${Ee}>`, S = document, F = () => S.createComment(""), O = (n) => n === null || typeof n != "object" && typeof n != "function", te = Array.isArray, je = (n) => te(n) || typeof n?.[Symbol.iterator] == "function", J = `[ 	
-\f\r]`, R = /<(?:(!--|\/[^a-zA-Z])|(\/?[a-zA-Z][^>\s]*)|(\/?$))/g, de = /-->/g, he = />/g, k = RegExp(`>|${J}(?:([^\\s"'>=/]+)(${J}*=${J}*(?:[^ 	
-\f\r"'\`<>=]|("|')|))|$)`, "g"), pe = /'/g, ue = /"/g, Ce = /^(?:script|style|textarea|title)$/i, qe = (n) => (e, ...t) => ({ _$litType$: n, strings: e, values: t }), l = qe(1), P = /* @__PURE__ */ Symbol.for("lit-noChange"), c = /* @__PURE__ */ Symbol.for("lit-nothing"), _e = /* @__PURE__ */ new WeakMap(), A = S.createTreeWalker(S, 129);
-function Pe(n, e) {
-  if (!te(n) || !n.hasOwnProperty("raw")) throw Error("invalid template strings array");
-  return ce !== void 0 ? ce.createHTML(e) : e;
+C.elementStyles = [], C.shadowRootOptions = { mode: "open" }, C[F("elementProperties")] = /* @__PURE__ */ new Map(), C[F("finalized")] = /* @__PURE__ */ new Map(), qe?.({ ReactiveElement: C }), (G.reactiveElementVersions ??= []).push("2.1.2");
+const ie = globalThis, de = (n) => n, B = ie.trustedTypes, he = B ? B.createPolicy("lit-html", { createHTML: (n) => n }) : void 0, Ce = "$lit$", w = `lit$${Math.random().toFixed(9).slice(2)}$`, Pe = "?" + w, je = `<${Pe}>`, E = document, O = () => E.createComment(""), z = (n) => n === null || typeof n != "object" && typeof n != "function", se = Array.isArray, He = (n) => se(n) || typeof n?.[Symbol.iterator] == "function", Y = `[ 	
+\f\r]`, L = /<(?:(!--|\/[^a-zA-Z])|(\/?[a-zA-Z][^>\s]*)|(\/?$))/g, pe = /-->/g, ue = />/g, A = RegExp(`>|${Y}(?:([^\\s"'>=/]+)(${Y}*=${Y}*(?:[^ 	
+\f\r"'\`<>=]|("|')|))|$)`, "g"), _e = /'/g, fe = /"/g, Te = /^(?:script|style|textarea|title)$/i, We = (n) => (e, ...t) => ({ _$litType$: n, strings: e, values: t }), l = We(1), T = /* @__PURE__ */ Symbol.for("lit-noChange"), c = /* @__PURE__ */ Symbol.for("lit-nothing"), me = /* @__PURE__ */ new WeakMap(), S = E.createTreeWalker(E, 129);
+function Re(n, e) {
+  if (!se(n) || !n.hasOwnProperty("raw")) throw Error("invalid template strings array");
+  return he !== void 0 ? he.createHTML(e) : e;
 }
-const He = (n, e) => {
+const Be = (n, e) => {
   const t = n.length - 1, i = [];
-  let s, a = e === 2 ? "<svg>" : e === 3 ? "<math>" : "", r = R;
-  for (let h = 0; h < t; h++) {
-    const o = n[h];
-    let d, p, u = -1, f = 0;
-    for (; f < o.length && (r.lastIndex = f, p = r.exec(o), p !== null); ) f = r.lastIndex, r === R ? p[1] === "!--" ? r = de : p[1] !== void 0 ? r = he : p[2] !== void 0 ? (Ce.test(p[2]) && (s = RegExp("</" + p[2], "g")), r = k) : p[3] !== void 0 && (r = k) : r === k ? p[0] === ">" ? (r = s ?? R, u = -1) : p[1] === void 0 ? u = -2 : (u = r.lastIndex - p[2].length, d = p[1], r = p[3] === void 0 ? k : p[3] === '"' ? ue : pe) : r === ue || r === pe ? r = k : r === de || r === he ? r = R : (r = k, s = void 0);
-    const g = r === k && n[h + 1].startsWith("/>") ? " " : "";
-    a += r === R ? o + Ue : u >= 0 ? (i.push(d), o.slice(0, u) + Se + o.slice(u) + x + g) : o + x + (u === -2 ? h : g);
+  let s, a = e === 2 ? "<svg>" : e === 3 ? "<math>" : "", r = L;
+  for (let d = 0; d < t; d++) {
+    const o = n[d];
+    let h, p, u = -1, f = 0;
+    for (; f < o.length && (r.lastIndex = f, p = r.exec(o), p !== null); ) f = r.lastIndex, r === L ? p[1] === "!--" ? r = pe : p[1] !== void 0 ? r = ue : p[2] !== void 0 ? (Te.test(p[2]) && (s = RegExp("</" + p[2], "g")), r = A) : p[3] !== void 0 && (r = A) : r === A ? p[0] === ">" ? (r = s ?? L, u = -1) : p[1] === void 0 ? u = -2 : (u = r.lastIndex - p[2].length, h = p[1], r = p[3] === void 0 ? A : p[3] === '"' ? fe : _e) : r === fe || r === _e ? r = A : r === pe || r === ue ? r = L : (r = A, s = void 0);
+    const y = r === A && n[d + 1].startsWith("/>") ? " " : "";
+    a += r === L ? o + je : u >= 0 ? (i.push(h), o.slice(0, u) + Ce + o.slice(u) + w + y) : o + w + (u === -2 ? d : y);
   }
-  return [Pe(n, a + (n[t] || "<?>") + (e === 2 ? "</svg>" : e === 3 ? "</math>" : "")), i];
+  return [Re(n, a + (n[t] || "<?>") + (e === 2 ? "</svg>" : e === 3 ? "</math>" : "")), i];
 };
-class z {
+class D {
   constructor({ strings: e, _$litType$: t }, i) {
     let s;
     this.parts = [];
     let a = 0, r = 0;
-    const h = e.length - 1, o = this.parts, [d, p] = He(e, t);
-    if (this.el = z.createElement(d, i), A.currentNode = this.el.content, t === 2 || t === 3) {
+    const d = e.length - 1, o = this.parts, [h, p] = Be(e, t);
+    if (this.el = D.createElement(h, i), S.currentNode = this.el.content, t === 2 || t === 3) {
       const u = this.el.content.firstChild;
       u.replaceWith(...u.childNodes);
     }
-    for (; (s = A.nextNode()) !== null && o.length < h; ) {
+    for (; (s = S.nextNode()) !== null && o.length < d; ) {
       if (s.nodeType === 1) {
-        if (s.hasAttributes()) for (const u of s.getAttributeNames()) if (u.endsWith(Se)) {
-          const f = p[r++], g = s.getAttribute(u).split(x), _ = /([.?@])?(.*)/.exec(f);
-          o.push({ type: 1, index: a, name: _[2], strings: g, ctor: _[1] === "." ? Be : _[1] === "?" ? Ge : _[1] === "@" ? Ke : B }), s.removeAttribute(u);
-        } else u.startsWith(x) && (o.push({ type: 6, index: a }), s.removeAttribute(u));
-        if (Ce.test(s.tagName)) {
-          const u = s.textContent.split(x), f = u.length - 1;
+        if (s.hasAttributes()) for (const u of s.getAttributeNames()) if (u.endsWith(Ce)) {
+          const f = p[r++], y = s.getAttribute(u).split(w), _ = /([.?@])?(.*)/.exec(f);
+          o.push({ type: 1, index: a, name: _[2], strings: y, ctor: _[1] === "." ? Ke : _[1] === "?" ? Je : _[1] === "@" ? Ve : K }), s.removeAttribute(u);
+        } else u.startsWith(w) && (o.push({ type: 6, index: a }), s.removeAttribute(u));
+        if (Te.test(s.tagName)) {
+          const u = s.textContent.split(w), f = u.length - 1;
           if (f > 0) {
-            s.textContent = H ? H.emptyScript : "";
-            for (let g = 0; g < f; g++) s.append(u[g], F()), A.nextNode(), o.push({ type: 2, index: ++a });
-            s.append(u[f], F());
+            s.textContent = B ? B.emptyScript : "";
+            for (let y = 0; y < f; y++) s.append(u[y], O()), S.nextNode(), o.push({ type: 2, index: ++a });
+            s.append(u[f], O());
           }
         }
-      } else if (s.nodeType === 8) if (s.data === Ee) o.push({ type: 2, index: a });
+      } else if (s.nodeType === 8) if (s.data === Pe) o.push({ type: 2, index: a });
       else {
         let u = -1;
-        for (; (u = s.data.indexOf(x, u + 1)) !== -1; ) o.push({ type: 7, index: a }), u += x.length - 1;
+        for (; (u = s.data.indexOf(w, u + 1)) !== -1; ) o.push({ type: 7, index: a }), u += w.length - 1;
       }
       a++;
     }
   }
   static createElement(e, t) {
-    const i = S.createElement("template");
+    const i = E.createElement("template");
     return i.innerHTML = e, i;
   }
 }
-function T(n, e, t = n, i) {
-  if (e === P) return e;
+function R(n, e, t = n, i) {
+  if (e === T) return e;
   let s = i !== void 0 ? t._$Co?.[i] : t._$Cl;
-  const a = O(e) ? void 0 : e._$litDirective$;
-  return s?.constructor !== a && (s?._$AO?.(!1), a === void 0 ? s = void 0 : (s = new a(n), s._$AT(n, t, i)), i !== void 0 ? (t._$Co ??= [])[i] = s : t._$Cl = s), s !== void 0 && (e = T(n, s._$AS(n, e.values), s, i)), e;
+  const a = z(e) ? void 0 : e._$litDirective$;
+  return s?.constructor !== a && (s?._$AO?.(!1), a === void 0 ? s = void 0 : (s = new a(n), s._$AT(n, t, i)), i !== void 0 ? (t._$Co ??= [])[i] = s : t._$Cl = s), s !== void 0 && (e = R(n, s._$AS(n, e.values), s, i)), e;
 }
-class We {
+class Ge {
   constructor(e, t) {
     this._$AV = [], this._$AN = void 0, this._$AD = e, this._$AM = t;
   }
@@ -320,24 +320,24 @@ class We {
     return this._$AM._$AU;
   }
   u(e) {
-    const { el: { content: t }, parts: i } = this._$AD, s = (e?.creationScope ?? S).importNode(t, !0);
-    A.currentNode = s;
-    let a = A.nextNode(), r = 0, h = 0, o = i[0];
+    const { el: { content: t }, parts: i } = this._$AD, s = (e?.creationScope ?? E).importNode(t, !0);
+    S.currentNode = s;
+    let a = S.nextNode(), r = 0, d = 0, o = i[0];
     for (; o !== void 0; ) {
       if (r === o.index) {
-        let d;
-        o.type === 2 ? d = new D(a, a.nextSibling, this, e) : o.type === 1 ? d = new o.ctor(a, o.name, o.strings, this, e) : o.type === 6 && (d = new Je(a, this, e)), this._$AV.push(d), o = i[++h];
+        let h;
+        o.type === 2 ? h = new M(a, a.nextSibling, this, e) : o.type === 1 ? h = new o.ctor(a, o.name, o.strings, this, e) : o.type === 6 && (h = new Ye(a, this, e)), this._$AV.push(h), o = i[++d];
       }
-      r !== o?.index && (a = A.nextNode(), r++);
+      r !== o?.index && (a = S.nextNode(), r++);
     }
-    return A.currentNode = S, s;
+    return S.currentNode = E, s;
   }
   p(e) {
     let t = 0;
     for (const i of this._$AV) i !== void 0 && (i.strings !== void 0 ? (i._$AI(e, i, t), t += i.strings.length - 2) : i._$AI(e[t])), t++;
   }
 }
-class D {
+class M {
   get _$AU() {
     return this._$AM?._$AU ?? this._$Cv;
   }
@@ -356,7 +356,7 @@ class D {
     return this._$AB;
   }
   _$AI(e, t = this) {
-    e = T(this, e, t), O(e) ? e === c || e == null || e === "" ? (this._$AH !== c && this._$AR(), this._$AH = c) : e !== this._$AH && e !== P && this._(e) : e._$litType$ !== void 0 ? this.$(e) : e.nodeType !== void 0 ? this.T(e) : je(e) ? this.k(e) : this._(e);
+    e = R(this, e, t), z(e) ? e === c || e == null || e === "" ? (this._$AH !== c && this._$AR(), this._$AH = c) : e !== this._$AH && e !== T && this._(e) : e._$litType$ !== void 0 ? this.$(e) : e.nodeType !== void 0 ? this.T(e) : He(e) ? this.k(e) : this._(e);
   }
   O(e) {
     return this._$AA.parentNode.insertBefore(e, this._$AB);
@@ -365,38 +365,38 @@ class D {
     this._$AH !== e && (this._$AR(), this._$AH = this.O(e));
   }
   _(e) {
-    this._$AH !== c && O(this._$AH) ? this._$AA.nextSibling.data = e : this.T(S.createTextNode(e)), this._$AH = e;
+    this._$AH !== c && z(this._$AH) ? this._$AA.nextSibling.data = e : this.T(E.createTextNode(e)), this._$AH = e;
   }
   $(e) {
-    const { values: t, _$litType$: i } = e, s = typeof i == "number" ? this._$AC(e) : (i.el === void 0 && (i.el = z.createElement(Pe(i.h, i.h[0]), this.options)), i);
+    const { values: t, _$litType$: i } = e, s = typeof i == "number" ? this._$AC(e) : (i.el === void 0 && (i.el = D.createElement(Re(i.h, i.h[0]), this.options)), i);
     if (this._$AH?._$AD === s) this._$AH.p(t);
     else {
-      const a = new We(s, this), r = a.u(this.options);
+      const a = new Ge(s, this), r = a.u(this.options);
       a.p(t), this.T(r), this._$AH = a;
     }
   }
   _$AC(e) {
-    let t = _e.get(e.strings);
-    return t === void 0 && _e.set(e.strings, t = new z(e)), t;
+    let t = me.get(e.strings);
+    return t === void 0 && me.set(e.strings, t = new D(e)), t;
   }
   k(e) {
-    te(this._$AH) || (this._$AH = [], this._$AR());
+    se(this._$AH) || (this._$AH = [], this._$AR());
     const t = this._$AH;
     let i, s = 0;
-    for (const a of e) s === t.length ? t.push(i = new D(this.O(F()), this.O(F()), this, this.options)) : i = t[s], i._$AI(a), s++;
+    for (const a of e) s === t.length ? t.push(i = new M(this.O(O()), this.O(O()), this, this.options)) : i = t[s], i._$AI(a), s++;
     s < t.length && (this._$AR(i && i._$AB.nextSibling, s), t.length = s);
   }
   _$AR(e = this._$AA.nextSibling, t) {
     for (this._$AP?.(!1, !0, t); e !== this._$AB; ) {
-      const i = le(e).nextSibling;
-      le(e).remove(), e = i;
+      const i = de(e).nextSibling;
+      de(e).remove(), e = i;
     }
   }
   setConnected(e) {
     this._$AM === void 0 && (this._$Cv = e, this._$AP?.(e));
   }
 }
-class B {
+class K {
   get tagName() {
     return this.element.tagName;
   }
@@ -409,11 +409,11 @@ class B {
   _$AI(e, t = this, i, s) {
     const a = this.strings;
     let r = !1;
-    if (a === void 0) e = T(this, e, t, 0), r = !O(e) || e !== this._$AH && e !== P, r && (this._$AH = e);
+    if (a === void 0) e = R(this, e, t, 0), r = !z(e) || e !== this._$AH && e !== T, r && (this._$AH = e);
     else {
-      const h = e;
-      let o, d;
-      for (e = a[0], o = 0; o < a.length - 1; o++) d = T(this, h[i + o], t, o), d === P && (d = this._$AH[o]), r ||= !O(d) || d !== this._$AH[o], d === c ? e = c : e !== c && (e += (d ?? "") + a[o + 1]), this._$AH[o] = d;
+      const d = e;
+      let o, h;
+      for (e = a[0], o = 0; o < a.length - 1; o++) h = R(this, d[i + o], t, o), h === T && (h = this._$AH[o]), r ||= !z(h) || h !== this._$AH[o], h === c ? e = c : e !== c && (e += (h ?? "") + a[o + 1]), this._$AH[o] = h;
     }
     r && !s && this.j(e);
   }
@@ -421,7 +421,7 @@ class B {
     e === c ? this.element.removeAttribute(this.name) : this.element.setAttribute(this.name, e ?? "");
   }
 }
-class Be extends B {
+class Ke extends K {
   constructor() {
     super(...arguments), this.type = 3;
   }
@@ -429,7 +429,7 @@ class Be extends B {
     this.element[this.name] = e === c ? void 0 : e;
   }
 }
-class Ge extends B {
+class Je extends K {
   constructor() {
     super(...arguments), this.type = 4;
   }
@@ -437,12 +437,12 @@ class Ge extends B {
     this.element.toggleAttribute(this.name, !!e && e !== c);
   }
 }
-class Ke extends B {
+class Ve extends K {
   constructor(e, t, i, s, a) {
     super(e, t, i, s, a), this.type = 5;
   }
   _$AI(e, t = this) {
-    if ((e = T(this, e, t, 0) ?? c) === P) return;
+    if ((e = R(this, e, t, 0) ?? c) === T) return;
     const i = this._$AH, s = e === c && i !== c || e.capture !== i.capture || e.once !== i.once || e.passive !== i.passive, a = e !== c && (i === c || s);
     s && this.element.removeEventListener(this.name, this, i), a && this.element.addEventListener(this.name, this, e), this._$AH = e;
   }
@@ -450,7 +450,7 @@ class Ke extends B {
     typeof this._$AH == "function" ? this._$AH.call(this.options?.host ?? this.element, e) : this._$AH.handleEvent(e);
   }
 }
-class Je {
+class Ye {
   constructor(e, t, i) {
     this.element = e, this.type = 6, this._$AN = void 0, this._$AM = t, this.options = i;
   }
@@ -458,22 +458,22 @@ class Je {
     return this._$AM._$AU;
   }
   _$AI(e) {
-    T(this, e);
+    R(this, e);
   }
 }
-const Ve = ee.litHtmlPolyfillSupport;
-Ve?.(z, D), (ee.litHtmlVersions ??= []).push("3.3.3");
-const Ye = (n, e, t) => {
+const Xe = ie.litHtmlPolyfillSupport;
+Xe?.(D, M), (ie.litHtmlVersions ??= []).push("3.3.3");
+const Qe = (n, e, t) => {
   const i = t?.renderBefore ?? e;
   let s = i._$litPart$;
   if (s === void 0) {
     const a = t?.renderBefore ?? null;
-    i._$litPart$ = s = new D(e.insertBefore(F(), a), a, void 0, t ?? {});
+    i._$litPart$ = s = new M(e.insertBefore(O(), a), a, void 0, t ?? {});
   }
   return s._$AI(n), s;
 };
-const ie = globalThis;
-class C extends E {
+const ae = globalThis;
+class P extends C {
   constructor() {
     super(...arguments), this.renderOptions = { host: this }, this._$Do = void 0;
   }
@@ -483,7 +483,7 @@ class C extends E {
   }
   update(e) {
     const t = this.render();
-    this.hasUpdated || (this.renderOptions.isConnected = this.isConnected), super.update(e), this._$Do = Ye(t, this.renderRoot, this.renderOptions);
+    this.hasUpdated || (this.renderOptions.isConnected = this.isConnected), super.update(e), this._$Do = Qe(t, this.renderRoot, this.renderOptions);
   }
   connectedCallback() {
     super.connectedCallback(), this._$Do?.setConnected(!0);
@@ -492,26 +492,26 @@ class C extends E {
     super.disconnectedCallback(), this._$Do?.setConnected(!1);
   }
   render() {
-    return P;
+    return T;
   }
 }
-C._$litElement$ = !0, C.finalized = !0, ie.litElementHydrateSupport?.({ LitElement: C });
-const Xe = ie.litElementPolyfillSupport;
-Xe?.({ LitElement: C });
-(ie.litElementVersions ??= []).push("4.2.2");
-function w(n) {
+P._$litElement$ = !0, P.finalized = !0, ae.litElementHydrateSupport?.({ LitElement: P });
+const Ze = ae.litElementPolyfillSupport;
+Ze?.({ LitElement: P });
+(ae.litElementVersions ??= []).push("4.2.2");
+function k(n) {
   const e = n.replaceAll("_", " ").trim();
   return e ? e.charAt(0).toUpperCase() + e.slice(1) : n;
 }
-const Ze = {
+const et = {
   claude_chat: "Claude chat",
   claude_code: "Claude Code",
   log_agent: "Log agent"
 };
 function m(n) {
-  return Ze[n] ?? w(n);
+  return et[n] ?? k(n);
 }
-function b(n) {
+function g(n) {
   if (typeof n == "string") return n;
   if (n !== null && typeof n == "object") {
     const e = n.message;
@@ -521,7 +521,7 @@ function b(n) {
   }
   return "Something went wrong. Try again.";
 }
-const Qe = {
+const tt = {
   automation: "mdi:robot",
   binary_sensor: "mdi:checkbox-marked-circle-outline",
   button: "mdi:gesture-tap-button",
@@ -549,10 +549,10 @@ const Qe = {
   vacuum: "mdi:robot-vacuum",
   weather: "mdi:weather-partly-cloudy"
 };
-function et(n) {
-  return Qe[n] ?? "mdi:shape-outline";
+function it(n) {
+  return tt[n] ?? "mdi:shape-outline";
 }
-const tt = Q`
+const st = te`
   :host {
     color: var(--primary-text-color);
   }
@@ -646,21 +646,21 @@ const tt = Q`
     line-height: 1.45;
     max-width: 420px;
   }
-`, U = [
+`, q = [
   { kind: "labels", title: "Labels", icon: "mdi:label-outline" },
   { kind: "areas", title: "Areas", icon: "mdi:texture-box" },
   { kind: "floors", title: "Floors", icon: "mdi:home-floor-1" },
   { kind: "integrations", title: "Integrations", icon: "mdi:puzzle-outline" },
   { kind: "domains", title: "Domains", icon: "mdi:shape-outline" },
   { kind: "entity_ids", title: "Entities", icon: "mdi:format-list-bulleted" }
-], V = {
+], X = {
   labels: "Label",
   areas: "Area",
   floors: "Floor",
   integrations: "Integration",
   domains: "Domain",
   entity_ids: "Entity"
-}, it = { read: ["allow", "deny"], control: ["allow", "ask", "deny"] }, fe = { allow: "Allow", ask: "Ask first", deny: "Deny" }, st = {
+}, at = { read: ["allow", "deny"], control: ["allow", "ask", "deny"] }, ve = { allow: "Allow", ask: "Ask first", deny: "Deny" }, rt = {
   read: {
     allow: "Agents can see these entities, their state and history.",
     ask: "",
@@ -676,21 +676,21 @@ const tt = Q`
   ai_control: "AI control",
   ai_ask: "AI ask",
   ai_never: "AI never"
-}, ve = {
+}, ge = {
   unlabelled: "Not labelled",
   denied_domain: "Always denied domain",
   never_label: "Labelled AI never",
   profile_rule: "Denied by a rule",
   mcpguard: "MCP Guard itself",
   ha_hidden: "Hidden or disabled in Home Assistant"
-}, at = /* @__PURE__ */ new Set(["get_logs"]), rt = /^[a-z][a-z0-9_]{0,31}$/, ot = 150;
-function $(n) {
+}, ot = /* @__PURE__ */ new Set(["get_logs"]), nt = /^[a-z][a-z0-9_]{0,31}$/, lt = 150;
+function x(n) {
   return JSON.parse(JSON.stringify(n));
 }
-function me(n, e) {
+function ye(n, e) {
   return JSON.stringify(n) === JSON.stringify(e);
 }
-function nt(n) {
+function ct(n) {
   const e = n.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
   return /^[a-z]/.test(e) ? e.slice(0, 32) : `p_${e}`.slice(0, 32);
 }
@@ -699,13 +699,13 @@ function N(n, e, t = []) {
   if (!i || t.includes(e)) return {};
   if (!i.inherit) return i;
   const s = N(n, i.inherit, [...t, e]), a = { ...s };
-  for (const [r, h] of Object.entries(i))
-    r !== "inherit" && (r === "read" || r === "control" ? a[r] = { ...s[r] ?? {}, ...h } : a[r] = h);
+  for (const [r, d] of Object.entries(i))
+    r !== "inherit" && (r === "read" || r === "control" ? a[r] = { ...s[r] ?? {}, ...d } : a[r] = d);
   return a;
 }
-class lt extends C {
+class dt extends P {
   constructor() {
-    super(), this._checkSeq = 0, this._entitiesSeq = 0, this.narrow = !1, this.view = "profiles", this._checking = !1, this._saving = !1, this._message = "", this._error = "", this._profile = "", this._entitiesLoading = !1, this._yaml = "", this._yamlDirty = !1, this._pickerKind = "labels", this._pickerSearch = "", this._pickerSelected = /* @__PURE__ */ new Set(), this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "" }, this._selected = [], this._bulkBusy = !1;
+    super(), this._checkSeq = 0, this._entitiesSeq = 0, this._started = !1, this.narrow = !1, this.view = "profiles", this._checking = !1, this._saving = !1, this._message = "", this._error = "", this._profile = "", this._entitiesLoading = !1, this._yaml = "", this._yamlDirty = !1, this._pickerKind = "labels", this._pickerSearch = "", this._pickerSelected = /* @__PURE__ */ new Set(), this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "", anytime: "" }, this._selected = [], this._bulkBusy = !1;
   }
   static {
     this.properties = {
@@ -739,25 +739,25 @@ class lt extends C {
     if (this.hass)
       try {
         const e = await this.hass.callWS({ type: "mcpguard/policy/get" }), t = this._draft !== void 0 && this._dirty;
-        if (this._data = e, t || (this._draft = $(e.policy), this._check = void 0, this._yamlDirty || (this._yaml = e.yaml)), !this._profile || !this._draft?.profiles[this._profile]) {
+        if (this._data = e, t || (this._draft = x(e.policy), this._check = void 0, this._yamlDirty || (this._yaml = e.yaml)), !this._profile || !this._draft?.profiles[this._profile]) {
           const i = Object.keys(this._draft?.profiles ?? {});
           this._profile = i.includes("claude_chat") ? "claude_chat" : i[0] ?? "";
         }
         this._entities = void 0, this.view === "entities" && this._loadEntities();
       } catch (e) {
-        this._error = b(e);
+        this._error = g(e);
       }
   }
   updated(e) {
-    e.has("view") && (e.get("view") === "config" && this.view !== "config" && this._yamlDirty && this._applyYaml(), this.view === "config" && !this._yamlDirty && this._syncYaml(), this.view === "entities" && this._loadEntities());
+    !this._started && this.hass && this._data === void 0 && (this._started = !0, this.reload()), e.has("view") && (e.get("view") === "config" && this.view !== "config" && this._yamlDirty && this._applyYaml(), this.view === "config" && !this._yamlDirty && this._syncYaml(), this.view === "entities" && this._loadEntities());
   }
   get _dirty() {
-    return this._data !== void 0 && this._draft !== void 0 && !me(this._draft, this._data.policy);
+    return this._data !== void 0 && this._draft !== void 0 && !ye(this._draft, this._data.policy);
   }
   // ---- draft editing ---------------------------------------------------------------------
   _edit(e) {
     if (!this._draft) return;
-    const t = $(this._draft);
+    const t = x(this._draft);
     e(t), this._draft = t, this._yamlDirty = !1, this._message = "", this._scheduleCheck();
   }
   _editProfile(e) {
@@ -783,7 +783,7 @@ class lt extends C {
       });
       e === this._checkSeq && (this._check = t);
     } catch (t) {
-      e === this._checkSeq && (this._check = { valid: !1, errors: [b(t)] });
+      e === this._checkSeq && (this._check = { valid: !1, errors: [g(t)] });
     } finally {
       e === this._checkSeq && (this._checking = !1);
     }
@@ -794,9 +794,9 @@ class lt extends C {
       if (i === null) delete a[t];
       else {
         const r = {};
-        for (const { kind: h } of U) {
-          const o = [...new Set(i[h] ?? [])].sort();
-          o.length && (r[h] = o);
+        for (const { kind: d } of q) {
+          const o = [...new Set(i[d] ?? [])].sort();
+          o.length && (r[d] = o);
         }
         a[t] = r;
       }
@@ -810,7 +810,7 @@ class lt extends C {
     return this._draft?.profiles[this._profile]?.[e]?.[t] !== void 0;
   }
   _removeFromRule(e, t, i, s) {
-    const a = $(this._effectiveRule(e, t));
+    const a = x(this._effectiveRule(e, t));
     a[i] = (a[i] ?? []).filter((r) => r !== s), this._setRule(e, t, a);
   }
   // ---- saving ------------------------------------------------------------------------------
@@ -826,17 +826,17 @@ class lt extends C {
         this._error = "Not saved. Fix the problems listed below.";
         return;
       }
-      this._yamlDirty = !1, t.policy && (this._draft = $(t.policy)), this._data && t.policy && (this._data = { ...this._data, policy: $(t.policy), yaml: t.yaml ?? "" }), this._yaml = t.yaml ?? this._yaml, this._message = "Saved. MCP Guard reloaded with the new policy.", window.setTimeout(() => {
+      this._yamlDirty = !1, t.policy && (this._draft = x(t.policy)), this._data && t.policy && (this._data = { ...this._data, policy: x(t.policy), yaml: t.yaml ?? "" }), this._yaml = t.yaml ?? this._yaml, this._message = "Saved. MCP Guard reloaded with the new policy.", window.setTimeout(() => {
         this.reload();
       }, 1200);
     } catch (t) {
-      this._error = b(t);
+      this._error = g(t);
     } finally {
       this._saving = !1;
     }
   }
   _discard() {
-    this._data && (this._draft = $(this._data.policy), this._yaml = this._data.yaml, this._yamlDirty = !1, this._check = void 0, this._error = "", this._draft.profiles[this._profile] || (this._profile = Object.keys(this._draft.profiles)[0] ?? ""), this.view === "entities" && this._loadEntities());
+    this._data && (this._draft = x(this._data.policy), this._yaml = this._data.yaml, this._yamlDirty = !1, this._check = void 0, this._error = "", this._draft.profiles[this._profile] || (this._profile = Object.keys(this._draft.profiles)[0] ?? ""), this.view === "entities" && this._loadEntities());
   }
   // ---- YAML ------------------------------------------------------------------------------
   async _syncYaml() {
@@ -862,9 +862,9 @@ class lt extends C {
         yaml: this._yaml,
         validate_only: !0
       });
-      return this._check = e, e.valid && e.policy ? (this._draft = $(e.policy), this._yamlDirty = !1, this._draft.profiles[this._profile] || (this._profile = Object.keys(this._draft.profiles)[0] ?? ""), !0) : !1;
+      return this._check = e, e.valid && e.policy ? (this._draft = x(e.policy), this._yamlDirty = !1, this._draft.profiles[this._profile] || (this._profile = Object.keys(this._draft.profiles)[0] ?? ""), !0) : !1;
     } catch (e) {
-      return this._check = { valid: !1, errors: [b(e)] }, !1;
+      return this._check = { valid: !1, errors: [g(e)] }, !1;
     } finally {
       this._checking = !1;
     }
@@ -885,7 +885,7 @@ class lt extends C {
       this._dirty && (i.policy = this._draft);
       const s = await this.hass.callWS(i);
       if (t !== this._entitiesSeq) return;
-      const a = (v) => s.columns.indexOf(v), [r, h, o, d, p, u, f, g, _] = [
+      const a = (b) => s.columns.indexOf(b), [r, d, o, h, p, u, f, y, _, v] = [
         "entity_id",
         "name",
         "area",
@@ -894,49 +894,51 @@ class lt extends C {
         "read_rule",
         "control",
         "control_rule",
-        "ai"
-      ].map(a), y = s.rows.map((v) => {
-        const G = String(v[r]), K = v[o] ?? null, se = K ? s.areas[K] : void 0, I = se?.[1] ?? null, M = v[d] ?? null;
+        "ai",
+        "anytime"
+      ].map(a), $ = s.rows.map((b) => {
+        const J = String(b[r]), V = b[o] ?? null, re = V ? s.areas[V] : void 0, I = re?.[1] ?? null, U = b[h] ?? null;
         return {
-          entity_id: G,
-          name: String(v[h] ?? G),
-          domain: G.split(".")[0] ?? "",
-          area_id: K,
-          area: se?.[0] ?? "",
+          entity_id: J,
+          name: String(b[d] ?? J),
+          domain: J.split(".")[0] ?? "",
+          area_id: V,
+          area: re?.[0] ?? "",
           floor_id: I,
           floor: I ? s.floors[I] ?? I : "",
-          platform: M,
-          integration: M ? s.integrations[M] ?? M : "",
-          read: String(v[p]),
-          read_rule: v[u] ?? null,
-          control: String(v[f]),
-          control_rule: v[g] ?? null,
-          ai: v[_] ?? []
+          platform: U,
+          integration: U ? s.integrations[U] ?? U : "",
+          read: String(b[p]),
+          read_rule: b[u] ?? null,
+          control: String(b[f]),
+          control_rule: b[y] ?? null,
+          ai: b[_] ?? [],
+          anytime: v >= 0 && b[v] === !0
         };
       });
-      this._entities = { key: e, rows: y, hidden: s.hidden };
+      this._entities = { key: e, rows: $, hidden: s.hidden };
     } catch (i) {
-      t === this._entitiesSeq && (this._error = b(i));
+      t === this._entitiesSeq && (this._error = g(i));
     } finally {
       t === this._entitiesSeq && (this._entitiesLoading = !1);
     }
   }
   _filteredRows() {
     const e = this._entities?.rows ?? [], t = this._filters, i = (t.search ?? "").trim().toLowerCase();
-    return e.filter((s) => !(i && !s.entity_id.includes(i) && !s.name.toLowerCase().includes(i) || t.domain && s.domain !== t.domain || t.area && s.area_id !== t.area || t.floor && s.floor_id !== t.floor || t.integration && s.platform !== t.integration || t.access === "read" && s.read === "deny" || t.access === "hidden" && s.read !== "deny" || t.access === "allow" && s.control !== "allow" || t.access === "ask" && s.control !== "ask" || t.ai === "none" && s.ai.length || t.ai && t.ai !== "none" && !s.ai.includes(t.ai)));
+    return e.filter((s) => !(i && !s.entity_id.includes(i) && !s.name.toLowerCase().includes(i) || t.domain && s.domain !== t.domain || t.area && s.area_id !== t.area || t.floor && s.floor_id !== t.floor || t.integration && s.platform !== t.integration || t.access === "read" && s.read === "deny" || t.access === "hidden" && s.read !== "deny" || t.access === "allow" && s.control !== "allow" || t.access === "ask" && s.control !== "ask" || t.anytime === "yes" && !s.anytime || t.anytime === "no" && s.anytime || t.ai === "none" && s.ai.length || t.ai && t.ai !== "none" && !s.ai.includes(t.ai)));
   }
-  async _applyLabel(e) {
+  async _applyLabel(e, t) {
     if (!(!this.hass || !this._selected.length)) {
       this._bulkBusy = !0, this._error = "";
       try {
-        const t = await this.hass.callWS({
+        const i = await this.hass.callWS({
           type: "mcpguard/labels/apply",
           entity_ids: this._selected,
-          role: e
-        }), i = e ? j[e] : "no AI label";
-        this._message = `${t.changed} ${t.changed === 1 ? "entity" : "entities"} now ${e ? "labelled " : "have "}${i}.` + (t.skipped ? ` ${t.skipped} skipped (no registry entry).` : "") + " Labels apply to every profile.", this._selected = [], this.shadowRoot?.querySelector("ha-data-table")?.clearSelection?.(), this._entities = void 0, await this.reload();
-      } catch (t) {
-        this._error = b(t);
+          ...t === void 0 ? { role: e } : { anytime: t }
+        }), s = t === void 0 ? `${e ? "labelled " : "have "}${e ? j[e] : "no AI label"}` : t ? "usable while locked (AI anytime)" : "no longer AI anytime";
+        this._message = `${i.changed} ${i.changed === 1 ? "entity" : "entities"} now ${s}.` + (i.skipped ? ` ${i.skipped} skipped (no registry entry).` : "") + " Labels apply to every profile.", this._selected = [], this.shadowRoot?.querySelector("ha-data-table")?.clearSelection?.(), this._entities = void 0, await this.reload();
+      } catch (i) {
+        this._error = g(i);
       } finally {
         this._bulkBusy = !1;
       }
@@ -948,7 +950,7 @@ class lt extends C {
       const i = this._entities?.rows.find((a) => a.entity_id === t), s = this.hass?.states?.[t];
       return i?.name ?? s?.attributes.friendly_name ?? t;
     }
-    return e === "domains" ? w(t) : this._data?.choices[e]?.find((i) => i.value === t)?.label ?? t;
+    return e === "domains" ? k(t) : this._data?.choices[e]?.find((i) => i.value === t)?.label ?? t;
   }
   _choiceCount(e, t) {
     if (e !== "entity_ids")
@@ -956,13 +958,13 @@ class lt extends C {
   }
   _ruleText(e) {
     if (!e) return "";
-    if (ve[e]) return ve[e];
+    if (ge[e]) return ge[e];
     if (e === "read_denied") return "Not visible (read is denied)";
     if (e === "no_ask_tier") return "Ask, but this profile has no approval prompts";
     if (e === "default") return "Not labelled";
     if (e === "invariant") return "Always denied";
     const [t, ...i] = e.split(":"), s = i.join(":"), a = { label: "labels", area: "areas", floor: "floors", integration: "integrations", domain: "domains", entity: "entity_ids" }[t ?? ""];
-    return a ? `${V[a]}: ${this._choiceLabel(a, s)}` : w(e);
+    return a ? `${X[a]}: ${this._choiceLabel(a, s)}` : k(e);
   }
   // ---- render: shared -----------------------------------------------------------------------
   _renderNotices() {
@@ -1020,11 +1022,11 @@ class lt extends C {
     return { now: this._check?.valid ? this._check.impact?.[e] : void 0, saved: this._data?.impact[e] };
   }
   _renderStat(e, t, i, s) {
-    const { now: a, saved: r } = this._impactFor(i), h = a?.[t] ?? r?.[t], o = a && r ? a[t] - r[t] : 0;
+    const { now: a, saved: r } = this._impactFor(i), d = a?.[t] ?? r?.[t], o = a && r ? a[t] - r[t] : 0;
     return l`
       <div class="stat ${s}">
         <div class="stat-value">
-          ${h ?? "–"}
+          ${d ?? "–"}
           ${o ? l`<span class="delta ${o > 0 ? "up" : "down"}">${o > 0 ? "+" : ""}${o}</span>` : c}
         </div>
         <div class="stat-label">${e}</div>
@@ -1047,7 +1049,7 @@ class lt extends C {
         </div>
         <div class="list" role="listbox" aria-label="Profiles">
           ${e.map((t) => {
-      const i = this._draft?.profiles[t] ?? {}, s = this._draft ? N(this._draft, t) : {}, a = this._impactFor(t).now ?? this._impactFor(t).saved, r = !me(i, this._data?.policy.profiles[t]);
+      const i = this._draft?.profiles[t] ?? {}, s = this._draft ? N(this._draft, t) : {}, a = this._impactFor(t).now ?? this._impactFor(t).saved, r = !ye(i, this._data?.policy.profiles[t]);
       return l`
               <button
                 class="list-item ${t === this._profile ? "selected" : ""}"
@@ -1073,7 +1075,7 @@ class lt extends C {
     `;
   }
   _renderGeneral(e) {
-    const t = this._draft, i = t.profiles[e] ?? {}, s = N(t, e), a = this._data?.usage[e] ?? [], r = a.some((_) => _.kind === "static"), h = (_) => `${_.kind === "static" ? "static token" : _.kind === "client" ? "client" : "connection"} ${_.name}`, o = Object.entries(t.profiles).filter(([, _]) => _.inherit === e).map(([_]) => _), d = Object.keys(t.profiles).filter((_) => _ !== e), p = this._data?.tools ?? [], u = new Set(s.tools ?? p.map((_) => _.name).filter((_) => !at.has(_))), f = s.ask_tier ?? !0, g = a.length === 0 && o.length === 0;
+    const t = this._draft, i = t.profiles[e] ?? {}, s = N(t, e), a = this._data?.usage[e] ?? [], r = a.some((_) => _.kind === "static"), d = (_) => `${_.kind === "static" ? "static token" : _.kind === "client" ? "client" : "connection"} ${_.name}`, o = Object.entries(t.profiles).filter(([, _]) => _.inherit === e).map(([_]) => _), h = Object.keys(t.profiles).filter((_) => _ !== e), p = this._data?.tools ?? [], u = new Set(s.tools ?? p.map((_) => _.name).filter((_) => !ot.has(_))), f = s.ask_tier ?? !0, y = a.length === 0 && o.length === 0;
     return l`
       <ha-card>
         <div class="card-head">
@@ -1081,15 +1083,15 @@ class lt extends C {
             <h2 class="card-title">${m(e)}</h2>
             <p class="card-subtitle">
               <span class="mono">${e}</span>
-              ${a.length ? l` · Used by ${a.map(h).join(", ")}` : l` · Not used by any connection`}
+              ${a.length ? l` · Used by ${a.map(d).join(", ")}` : l` · Not used by any connection`}
             </p>
           </div>
           <ha-button
             appearance="plain"
             variant="danger"
             size="s"
-            ?disabled=${!g}
-            title=${g ? "Delete this profile" : "Profiles in use or inherited from cannot be deleted"}
+            ?disabled=${!y}
+            title=${y ? "Delete this profile" : "Profiles in use or inherited from cannot be deleted"}
             @click=${() => {
       this._edit((_) => {
         delete _.profiles[e];
@@ -1114,13 +1116,13 @@ class lt extends C {
             <span slot="description">Rules this profile does not set come from the parent.</span>
             <ha-select
               .label=${"Parent"}
-              .options=${[{ value: "_none", label: "Nothing" }, ...d.map((_) => ({ value: _, label: m(_) }))]}
+              .options=${[{ value: "_none", label: "Nothing" }, ...h.map((_) => ({ value: _, label: m(_) }))]}
               .value=${i.inherit ?? "_none"}
               @selected=${(_) => {
       _.stopPropagation();
-      const y = _.detail.value;
-      typeof y != "string" || y === (i.inherit ?? "_none") || this._editProfile((v) => {
-        y !== "_none" ? v.inherit = y : delete v.inherit;
+      const v = _.detail.value;
+      typeof v != "string" || v === (i.inherit ?? "_none") || this._editProfile(($) => {
+        v !== "_none" ? $.inherit = v : delete $.inherit;
       });
     }}
             ></ha-select>
@@ -1135,9 +1137,9 @@ class lt extends C {
               .checked=${f}
               .disabled=${r && !f}
               @change=${(_) => {
-      const y = _.target.checked;
-      this._editProfile((v) => {
-        v.ask_tier = y;
+      const v = _.target.checked;
+      this._editProfile(($) => {
+        $.ask_tier = v;
       });
     }}
             ></ha-switch>
@@ -1157,9 +1159,9 @@ class lt extends C {
                     title=${_.available ? "" : "Not in this version of MCP Guard yet"}
                     @click=${() => {
         if (!_.available) return;
-        const y = new Set(u);
-        y.has(_.name) ? y.delete(_.name) : y.add(_.name), this._editProfile((v) => {
-          v.tools = [...y].sort();
+        const v = new Set(u);
+        v.has(_.name) ? v.delete(_.name) : v.add(_.name), this._editProfile(($) => {
+          $.tools = [...v].sort();
         });
       }}
                   ></ha-filter-chip>
@@ -1172,28 +1174,28 @@ class lt extends C {
     `;
   }
   _renderRuleRow(e, t) {
-    const i = this._draft, s = this._ownsRule(e, t), a = i.profiles[this._profile]?.inherit, r = this._effectiveRule(e, t), h = e === "control" && t === "ask" && N(i, this._profile).ask_tier === !1, o = U.flatMap(({ kind: d }) => (r[d] ?? []).map((p) => ({ kind: d, value: p })));
+    const i = this._draft, s = this._ownsRule(e, t), a = i.profiles[this._profile]?.inherit, r = this._effectiveRule(e, t), d = e === "control" && t === "ask" && N(i, this._profile).ask_tier === !1, o = q.flatMap(({ kind: h }) => (r[h] ?? []).map((p) => ({ kind: h, value: p })));
     return l`
-      <div class="rule ${h ? "muted" : ""}">
+      <div class="rule ${d ? "muted" : ""}">
         <div class="rule-head">
-          <span class="badge ${t}">${fe[t]}</span>
+          <span class="badge ${t}">${ve[t]}</span>
           <span class="secondary">
-            ${h ? "Approval prompts are off, so these are denied." : st[e][t]}
+            ${d ? "Approval prompts are off, so these are denied." : rt[e][t]}
           </span>
         </div>
         <div class="chips">
           ${o.length === 0 ? l`<span class="secondary none">Nothing</span>` : c}
-          ${o.map(({ kind: d, value: p }) => {
-      const u = this._choiceCount(d, p);
+          ${o.map(({ kind: h, value: p }) => {
+      const u = this._choiceCount(h, p);
       return l`
-              <span class="chip ${s ? "" : "inherited"}" title=${`${V[d]} ${p}`}>
-                <ha-icon icon=${U.find((f) => f.kind === d).icon}></ha-icon>
-                <span>${this._choiceLabel(d, p)}</span>
+              <span class="chip ${s ? "" : "inherited"}" title=${`${X[h]} ${p}`}>
+                <ha-icon icon=${q.find((f) => f.kind === h).icon}></ha-icon>
+                <span>${this._choiceLabel(h, p)}</span>
                 ${u !== void 0 ? l`<span class="chip-count">${u}</span>` : c}
                 <button
                   class="chip-x"
-                  aria-label=${`Remove ${V[d]} ${this._choiceLabel(d, p)}`}
-                  @click=${() => this._removeFromRule(e, t, d, p)}
+                  aria-label=${`Remove ${X[h]} ${this._choiceLabel(h, p)}`}
+                  @click=${() => this._removeFromRule(e, t, h, p)}
                 >
                   <ha-icon icon="mdi:close"></ha-icon>
                 </button>
@@ -1231,28 +1233,28 @@ class lt extends C {
             </p>
           </div>
         </div>
-        <div class="card-body">${it[e].map((t) => this._renderRuleRow(e, t))}</div>
+        <div class="card-body">${at[e].map((t) => this._renderRuleRow(e, t))}</div>
       </ha-card>
     `;
   }
   _renderGlobal() {
-    const e = this._draft, t = e.limits ?? {}, i = e.approvals ?? {}, s = i.quiet_hours ?? null, a = (d) => d === "" ? void 0 : Number(d), r = (d, p, u, f, g, _, y) => l`
+    const e = this._draft, t = e.limits ?? {}, i = e.approvals ?? {}, s = i.quiet_hours ?? null, a = (h) => h === "" ? void 0 : Number(h), r = (h, p, u, f, y, _, v) => l`
       <ha-input
         type="number"
-        .label=${d}
-        .min=${String(g)}
+        .label=${h}
+        .min=${String(y)}
         .max=${String(_)}
         .placeholder=${String(f)}
         .value=${u === void 0 ? "" : String(u)}
-        @change=${(v) => y(a(v.target.value ?? ""))}
+        @change=${($) => v(a($.target.value ?? ""))}
         data-key=${p}
       ></ha-input>
-    `, h = (d) => (p) => this._edit((u) => {
+    `, d = (h) => (p) => this._edit((u) => {
       const f = { ...u.limits ?? {} };
-      p === void 0 || Number.isNaN(p) ? delete f[d] : f[d] = p, u.limits = f;
-    }), o = (d) => (p) => this._edit((u) => {
+      p === void 0 || Number.isNaN(p) ? delete f[h] : f[h] = p, u.limits = f;
+    }), o = (h) => (p) => this._edit((u) => {
       const f = { ...u.approvals ?? {} };
-      p === void 0 || Number.isNaN(p) ? delete f[d] : f[d] = p, u.approvals = f;
+      p === void 0 || Number.isNaN(p) ? delete f[h] : f[h] = p, u.approvals = f;
     });
     return l`
       <ha-card>
@@ -1263,23 +1265,27 @@ class lt extends C {
           </div>
         </div>
         <div class="card-body padded grid">
-          ${r("Entities per call", "entities_per_call", t.entities_per_call, 10, 1, 50, h("entities_per_call"))}
-          ${r("Control calls per hour", "control_calls_per_hour", t.control_calls_per_hour, 30, 1, 1e3, h("control_calls_per_hour"))}
-          ${r("Read calls per minute", "read_calls_per_minute", t.read_calls_per_minute, 60, 1, 600, h("read_calls_per_minute"))}
+          ${r("Entities per call", "entities_per_call", t.entities_per_call, 10, 1, 50, d("entities_per_call"))}
+          ${r("Control calls per hour", "control_calls_per_hour", t.control_calls_per_hour, 30, 1, 1e3, d("control_calls_per_hour"))}
+          ${r("Read calls per minute", "read_calls_per_minute", t.read_calls_per_minute, 60, 1, 600, d("read_calls_per_minute"))}
           ${r("Approval expiry (seconds)", "expiry_seconds", i.expiry_seconds, 300, 60, 900, o("expiry_seconds"))}
+          ${r("Unlock for (hours)", "unlock_hours", i.unlock_hours, 2, 1, 24, o("unlock_hours"))}
         </div>
         <div class="card-body">
           <ha-settings-row narrow>
             <span slot="heading">Quiet hours</span>
-            <span slot="description">No approval prompts in this window; actions that need one are refused.</span>
+            <span slot="description"
+              >Switches MCP Guard to Quiet at the start and back to Locked at the end. For anything smarter, set
+              <code>select.mcpguard_mode</code> from a scene or automation.</span
+            >
             <div class="quiet">
               ${s ? l`
                     <ha-input
                       type="time"
                       .label=${"From"}
                       .value=${s.start}
-                      @change=${(d) => {
-      const p = d.target.value;
+                      @change=${(h) => {
+      const p = h.target.value;
       this._edit((u) => {
         u.approvals = { ...u.approvals ?? {}, quiet_hours: { ...s, start: p.slice(0, 5) } };
       });
@@ -1289,8 +1295,8 @@ class lt extends C {
                       type="time"
                       .label=${"To"}
                       .value=${s.end}
-                      @change=${(d) => {
-      const p = d.target.value;
+                      @change=${(h) => {
+      const p = h.target.value;
       this._edit((u) => {
         u.approvals = { ...u.approvals ?? {}, quiet_hours: { ...s, end: p.slice(0, 5) } };
       });
@@ -1299,8 +1305,8 @@ class lt extends C {
                   ` : c}
               <ha-switch
                 .checked=${s !== null}
-                @change=${(d) => {
-      const p = d.target.checked;
+                @change=${(h) => {
+      const p = h.target.checked;
       this._edit((u) => {
         u.approvals = { ...u.approvals ?? {}, quiet_hours: p ? { start: "22:30", end: "07:00" } : null };
       });
@@ -1333,29 +1339,29 @@ class lt extends C {
       value: a.entity_id,
       label: a.name,
       secondary: [a.entity_id, a.area, a.integration].filter(Boolean).join(" · ")
-    })) : e === "domains" ? s = (this._data?.choices.domains ?? []).map((a) => ({ value: a.value, label: w(a.value), secondary: a.value, count: a.count })) : s = (this._data?.choices[e] ?? []).map((a) => ({ value: a.value, label: a.label, secondary: a.value, count: a.count })), s.filter(
+    })) : e === "domains" ? s = (this._data?.choices.domains ?? []).map((a) => ({ value: a.value, label: k(a.value), secondary: a.value, count: a.count })) : s = (this._data?.choices[e] ?? []).map((a) => ({ value: a.value, label: a.label, secondary: a.value, count: a.count })), s.filter(
       (a) => !i.has(a.value) && (!t || a.label.toLowerCase().includes(t) || a.secondary.toLowerCase().includes(t))
     );
   }
   _confirmPicker() {
     if (!this._picker) return;
-    const { verb: e, tier: t } = this._picker, i = $(this._effectiveRule(e, t));
+    const { verb: e, tier: t } = this._picker, i = x(this._effectiveRule(e, t));
     i[this._pickerKind] = [...i[this._pickerKind] ?? [], ...this._pickerSelected], this._setRule(e, t, i), this._picker = void 0;
   }
   _renderPicker() {
     if (!this._picker) return c;
-    const { verb: e, tier: t } = this._picker, i = this._pickerOptions(), s = i.slice(0, ot), a = this._pickerSelected;
+    const { verb: e, tier: t } = this._picker, i = this._pickerOptions(), s = i.slice(0, lt), a = this._pickerSelected;
     return l`
       <ha-dialog
         open
         width="large"
-        header-title=${`Add to ${e === "read" ? "read" : "control"}: ${fe[t]}`}
+        header-title=${`Add to ${e === "read" ? "read" : "control"}: ${ve[t]}`}
         @closed=${() => this._picker = void 0}
       >
         <div class="picker">
           <div class="kind-tabs" role="tablist">
-            ${U.map(
-      ({ kind: r, title: h, icon: o }) => l`
+            ${q.map(
+      ({ kind: r, title: d, icon: o }) => l`
                 <button
                   class="kind ${r === this._pickerKind ? "active" : ""}"
                   role="tab"
@@ -1364,7 +1370,7 @@ class lt extends C {
         this._pickerKind = r, this._pickerSelected = /* @__PURE__ */ new Set();
       }}
                 >
-                  <ha-icon icon=${o}></ha-icon>${h}
+                  <ha-icon icon=${o}></ha-icon>${d}
                 </button>
               `
     )}
@@ -1385,9 +1391,9 @@ class lt extends C {
                     <label class="picker-row">
                       <ha-checkbox
                         .checked=${a.has(r.value)}
-                        @change=${(h) => {
+                        @change=${(d) => {
         const o = new Set(a);
-        h.target.checked ? o.add(r.value) : o.delete(r.value), this._pickerSelected = o;
+        d.target.checked ? o.add(r.value) : o.delete(r.value), this._pickerSelected = o;
       }}
                       ></ha-checkbox>
                       <span class="picker-main">
@@ -1412,18 +1418,18 @@ class lt extends C {
   }
   _renderNewProfile() {
     if (!this._newProfile) return c;
-    const e = this._draft, t = nt(this._newProfile.name), i = !!e.profiles[t], s = rt.test(t) && !i && this._newProfile.name.trim() !== "", a = this._newProfile.start, r = () => {
+    const e = this._draft, t = ct(this._newProfile.name), i = !!e.profiles[t], s = nt.test(t) && !i && this._newProfile.name.trim() !== "", a = this._newProfile.start, r = () => {
       s && (this._edit((o) => {
-        const [d, p] = a.split(":");
-        if (d === "inherit" && p)
+        const [h, p] = a.split(":");
+        if (h === "inherit" && p)
           o.profiles[t] = { inherit: p };
-        else if (d === "copy" && p) {
-          const u = $(o.profiles[p] ?? {});
+        else if (h === "copy" && p) {
+          const u = x(o.profiles[p] ?? {});
           delete u.inherit, o.profiles[t] = u;
         } else
           o.profiles[t] = { ask_tier: !0 };
       }), this._profile = t, this._newProfile = void 0);
-    }, h = Object.keys(e.profiles);
+    }, d = Object.keys(e.profiles);
     return l`
       <ha-dialog open header-title="New profile" width="medium" @closed=${() => this._newProfile = void 0}>
         <div class="stack">
@@ -1443,8 +1449,8 @@ class lt extends C {
             .label=${"Start from"}
             .options=${[
       { value: "empty", label: "Nothing (sees and controls nothing)" },
-      ...h.map((o) => ({ value: `inherit:${o}`, label: `Inherit ${m(o)}`, secondary: "Follows its changes" })),
-      ...h.map((o) => ({ value: `copy:${o}`, label: `Copy of ${m(o)}`, secondary: "Independent copy" }))
+      ...d.map((o) => ({ value: `inherit:${o}`, label: `Inherit ${m(o)}`, secondary: "Follows its changes" })),
+      ...d.map((o) => ({ value: `copy:${o}`, label: `Copy of ${m(o)}`, secondary: "Independent copy" }))
     ]}
             .value=${a}
             @selected=${(o) => {
@@ -1472,7 +1478,7 @@ class lt extends C {
       icon: {
         title: "",
         type: "icon",
-        template: (s) => l`<ha-icon style="color:var(--secondary-text-color)" icon=${et(s.domain)}></ha-icon>`
+        template: (s) => l`<ha-icon style="color:var(--secondary-text-color)" icon=${it(s.domain)}></ha-icon>`
       },
       name: {
         title: "Entity",
@@ -1511,7 +1517,20 @@ class lt extends C {
         hidden: this.narrow,
         template: (s) => l`<span style=${i}>${this._ruleText(s.control !== "deny" ? s.control_rule : s.read === "deny" ? s.read_rule : s.control_rule)}</span>`
       },
-      ai_text: { title: "AI labels", sortable: !0, groupable: !0, flex: 1, hidden: this.narrow }
+      ai_text: { title: "AI labels", sortable: !0, groupable: !0, flex: 1, hidden: this.narrow },
+      anytime_text: {
+        title: "Anytime",
+        sortable: !0,
+        groupable: !0,
+        minWidth: "84px",
+        maxWidth: "96px",
+        hidden: this.narrow,
+        template: (s) => s.anytime ? l`<ha-icon
+                title="Usable while MCP Guard is locked"
+                style="color:var(--primary-color);--mdc-icon-size:18px"
+                icon="mdi:clock-check-outline"
+              ></ha-icon>` : c
+      }
     };
   }
   _filterSelect(e, t, i) {
@@ -1529,7 +1548,11 @@ class lt extends C {
     const e = this._entities, t = this._filteredRows(), i = e?.rows ?? [], s = this._data?.choices ?? {}, a = { read: 0, allow: 0, ask: 0 };
     for (const o of i)
       o.read !== "deny" && (a.read += 1), o.control === "allow" && (a.allow += 1), o.control === "ask" && (a.ask += 1);
-    const r = t.map((o) => ({ ...o, ai_text: o.ai.map((d) => j[d] ?? d).join(", ") })), h = Object.values(this._filters).some(Boolean);
+    const r = t.map((o) => ({
+      ...o,
+      ai_text: o.ai.map((h) => j[h] ?? h).join(", "),
+      anytime_text: o.anytime ? "Anytime" : ""
+    })), d = Object.values(this._filters).some(Boolean);
     return l`
       <div class="stack">
         <ha-card>
@@ -1569,16 +1592,20 @@ class lt extends C {
             ${this._filterSelect("area", "Area", (s.areas ?? []).filter((o) => o.count).map((o) => ({ value: o.value, label: o.label })))}
             ${this._filterSelect("floor", "Floor", (s.floors ?? []).filter((o) => o.count).map((o) => ({ value: o.value, label: o.label })))}
             ${this._filterSelect("integration", "Integration", (s.integrations ?? []).map((o) => ({ value: o.value, label: o.label })))}
-            ${this._filterSelect("domain", "Domain", (s.domains ?? []).map((o) => ({ value: o.value, label: w(o.value) })))}
+            ${this._filterSelect("domain", "Domain", (s.domains ?? []).map((o) => ({ value: o.value, label: k(o.value) })))}
             ${this._filterSelect("ai", "AI label", [
-      ...Object.entries(j).map(([o, d]) => ({ value: o, label: d })),
+      ...Object.entries(j).map(([o, h]) => ({ value: o, label: h })),
       { value: "none", label: "No AI label" }
     ])}
-            ${h ? l`<ha-button
+            ${this._filterSelect("anytime", "Anytime", [
+      { value: "yes", label: "Usable while locked" },
+      { value: "no", label: "Only when unlocked" }
+    ])}
+            ${d ? l`<ha-button
                   appearance="plain"
                   size="s"
                   @click=${() => {
-      this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "" };
+      this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "", anytime: "" };
     }}
                   >Clear</ha-button
                 >` : c}
@@ -1587,16 +1614,27 @@ class lt extends C {
                 <strong>${this._selected.length} selected</strong>
                 <span class="secondary">Set the AI label (applies to every profile):</span>
                 ${Object.entries(j).map(
-      ([o, d]) => l`<ha-button size="s" appearance="filled" ?disabled=${this._bulkBusy} @click=${() => {
+      ([o, h]) => l`<ha-button size="s" appearance="filled" ?disabled=${this._bulkBusy} @click=${() => {
         this._applyLabel(o);
       }}
-                      >${d}</ha-button
+                      >${h}</ha-button
                     >`
     )}
                 <ha-button size="s" appearance="plain" ?disabled=${this._bulkBusy} @click=${() => {
       this._applyLabel(null);
     }}
                   >Remove AI labels</ha-button
+                >
+                <span class="secondary">While locked:</span>
+                <ha-button size="s" appearance="outlined" ?disabled=${this._bulkBusy} @click=${() => {
+      this._applyLabel(null, !0);
+    }}
+                  >Allow anytime</ha-button
+                >
+                <ha-button size="s" appearance="plain" ?disabled=${this._bulkBusy} @click=${() => {
+      this._applyLabel(null, !1);
+    }}
+                  >Remove anytime</ha-button
                 >
               </div>` : c}
           <div class="table-wrap">
@@ -1608,7 +1646,7 @@ class lt extends C {
                   .id=${"entity_id"}
                   selectable
                   clickable
-                  .noDataText=${h ? "No entities match these filters." : "No entities."}
+                  .noDataText=${d ? "No entities match these filters." : "No entities."}
                   @selection-changed=${(o) => {
       this._selected = o.detail.value;
     }}
@@ -1693,17 +1731,17 @@ class lt extends C {
                   </thead>
                   <tbody>
                     ${i.map((s) => {
-      const a = e.impact?.[s], r = this._data?.impact[s], h = (o) => {
-        const d = a?.[o], p = a && r ? a[o] - r[o] : 0;
+      const a = e.impact?.[s], r = this._data?.impact[s], d = (o) => {
+        const h = a?.[o], p = a && r ? a[o] - r[o] : 0;
         return l`<td>
-                          ${d ?? "removed"}
+                          ${h ?? "removed"}
                           ${p ? l`<span class="delta ${p > 0 ? "up" : "down"}">${p > 0 ? "+" : ""}${p}</span>` : c}
                           ${a && !r ? l`<span class="delta up">new</span>` : c}
                         </td>`;
       };
       return l`<tr>
                         <td>${m(s)}</td>
-                        ${h("read")} ${h("allow")} ${h("ask")}
+                        ${d("read")} ${d("allow")} ${d("ask")}
                       </tr>`;
     })}
                   </tbody>
@@ -1729,8 +1767,8 @@ class lt extends C {
   }
   static {
     this.styles = [
-      tt,
-      Q`
+      st,
+      te`
       :host {
         display: block;
       }
@@ -2154,22 +2192,52 @@ class lt extends C {
     ];
   }
 }
-customElements.get("mcpguard-access") || customElements.define("mcpguard-access", lt);
-const ge = [
+customElements.get("mcpguard-access") || customElements.define("mcpguard-access", dt);
+const be = [
   { id: "connections", label: "Connections" },
   { id: "activity", label: "Activity" },
   { id: "profiles", label: "Profiles" },
   { id: "entities", label: "Entities" },
   { id: "config", label: "Config" }
-], ye = ["profiles", "entities", "config"], be = { allow: "Allowed", deny: "Denied", ask: "Asked" };
-function $e(n) {
+], $e = ["profiles", "entities", "config"], H = [
+  {
+    value: "quiet",
+    label: "Quiet",
+    icon: "mdi:weather-night",
+    help: "Only AI anytime entities work, and nothing is sent to your phone."
+  },
+  {
+    value: "locked",
+    label: "Locked",
+    icon: "mdi:lock-outline",
+    help: "Clients reach only AI anytime entities until you unlock them from the prompt on your phone."
+  },
+  {
+    value: "open",
+    label: "Open",
+    icon: "mdi:lock-open-variant-outline",
+    help: "Clients can use everything their profile allows."
+  }
+], xe = { allow: "Allowed", deny: "Denied", ask: "Asked" };
+function ht(n) {
+  if (!n || typeof n != "object") return [];
+  const e = n, t = e.target && typeof e.target == "object" ? e.target : {}, s = [e.entity_ids, e.entity_id, t.entity_id].flatMap((a) => Array.isArray(a) ? a : a ? [a] : []).filter((a) => typeof a == "string").flatMap((a) => a.split(",")).map((a) => a.trim().toLowerCase()).filter((a) => /^[a-z_]+\.[a-z0-9_]+$/.test(a));
+  return [...new Set(s)].slice(0, 20);
+}
+function pt(n) {
+  const e = Math.round(n / 60);
+  if (e < 60) return `${e}m`;
+  const t = Math.floor(e / 60), i = e % 60;
+  return i ? `${t}h ${i}m` : `${t}h`;
+}
+function we(n) {
   try {
     Promise.resolve(n()).catch(() => {
     });
   } catch {
   }
 }
-const xe = {
+const ke = {
   kill_switch: "MCP Guard was off",
   rate_limit: "rate limited",
   policy_invalid: "policy invalid",
@@ -2178,13 +2246,17 @@ const xe = {
   empty: "no entity matched",
   group_depth: "groups nested too deep",
   invariant: "always denied",
+  locked: "locked (not AI anytime)",
+  quiet: "quiet mode",
+  unresolved: "entity missing or hidden",
+  read_denied: "not readable",
   default: "not labelled",
   "limit:entities_per_call": "too many entities in one call"
 };
-function we(n) {
-  return xe[n] ? xe[n] : n.startsWith("label:") ? `label ${n.slice(6).replaceAll("_", " ")}` : n.replaceAll("_", " ");
+function Ae(n) {
+  return ke[n] ? ke[n] : n.startsWith("label:") ? `label ${n.slice(6).replaceAll("_", " ")}` : n.replaceAll("_", " ");
 }
-class ct extends C {
+class ut extends P {
   constructor() {
     super(), this._connected = !1, this._loadRequested = !1, this._seq = 0, this._liveGeneration = 0, this._liveReloadPending = !1, this._onLocation = () => {
       if (!this._connected) return;
@@ -2193,7 +2265,7 @@ class ct extends C {
     }, this._onTabKeydown = (e) => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
       e.preventDefault();
-      const i = ge.map((r) => r.id);
+      const i = be.map((r) => r.id);
       let s = i.indexOf(this._tab);
       e.key === "Home" ? s = 0 : e.key === "End" ? s = i.length - 1 : s = (s + (e.key === "ArrowRight" ? 1 : -1) + i.length) % i.length;
       const a = i[s];
@@ -2255,7 +2327,7 @@ class ct extends C {
       i = a.startsWith(t) ? a.slice(t.length) : a;
     }
     const s = i.replace(/^\/+|\/+$/g, "").split("/")[0];
-    return s === "permissions" ? "profiles" : s === "activity" || s === "connections" || ye.includes(s ?? "") ? s : "connections";
+    return s === "permissions" ? "profiles" : s === "activity" || s === "connections" || $e.includes(s ?? "") ? s : "connections";
   }
   _syncTabFromLocation() {
     const e = this._tabFromLocation();
@@ -2284,7 +2356,7 @@ class ct extends C {
   _dropLiveSubscription() {
     this._liveGeneration++, this._clearLiveTimers();
     const e = this._liveUnsub;
-    this._liveUnsub = void 0, this._liveSub = void 0, e && $e(e);
+    this._liveUnsub = void 0, this._liveSub = void 0, e && we(e);
   }
   _subscribeLive() {
     if (!this._connected || !this.hass || this._liveSub !== void 0) return;
@@ -2302,7 +2374,7 @@ class ct extends C {
     }
     this._liveSub = t, t.then((i) => {
       if (!this._connected || e !== this._liveGeneration) {
-        $e(i);
+        we(i);
         return;
       }
       this._liveUnsub = i, this._liveReloadPending && (this._liveReloadPending = !1, this._load(!1));
@@ -2350,11 +2422,11 @@ class ct extends C {
         this._connections = s.connections, this._requests = a.requests;
         let r = "";
         try {
-          const h = await t.callWS({ type: "mcpguard/profiles/list" });
+          const d = await t.callWS({ type: "mcpguard/profiles/list" });
           if (i !== this._seq) return;
-          this._profiles = h.profiles, this._clients = h.clients, this._ensureCreateProfile();
-        } catch (h) {
-          r = b(h);
+          this._profiles = d.profiles, this._clients = d.clients, this._ensureCreateProfile();
+        } catch (d) {
+          r = g(d);
         }
         if (i !== this._seq) return;
         this._loadError = r;
@@ -2363,8 +2435,8 @@ class ct extends C {
         this._decisionFilter !== "all" && (s.decision = this._decisionFilter), this._clientFilter !== "all" && (s.client = this._clientFilter), this._toolFilter !== "all" && (s.tool = this._toolFilter);
         const a = this._entityFilter.trim().toLowerCase();
         a && (s.entity_id = a);
-        for (const [h, o] of Object.entries(this._placeFilter))
-          o !== "all" && (s[h] = o);
+        for (const [d, o] of Object.entries(this._placeFilter))
+          o !== "all" && (s[d] = o);
         const r = await t.callWS(s);
         if (i !== this._seq) return;
         this._records = r.records, this._facets = r.facets ?? { clients: [], tools: [] }, this._loadError = "";
@@ -2373,7 +2445,7 @@ class ct extends C {
         this._loadError = "";
       }
     } catch (s) {
-      i === this._seq && (this._loadError = b(s));
+      i === this._seq && (this._loadError = g(s));
     } finally {
       i === this._seq && (this._loading = !1);
     }
@@ -2391,6 +2463,51 @@ class ct extends C {
     const e = this._status?.kill_switch, t = e ? this.hass?.states?.[e]?.state : void 0;
     return t === "on" ? !0 : t === "off" ? !1 : this._status?.enabled;
   }
+  /** Live mode from the select entity, so scenes and automations show up at once. */
+  _mode() {
+    const e = this._status?.mode_entity, t = e ? this.hass?.states?.[e]?.state : void 0;
+    return t === "open" || t === "locked" || t === "quiet" ? t : this._status?.mode;
+  }
+  async _setMode(e) {
+    const t = this._status?.mode_entity;
+    if (!(!this.hass || !t || this._toggling || e === this._mode())) {
+      this._toggling = !0, this._actionError = "";
+      try {
+        await this.hass.callService("select", "select_option", { entity_id: t, option: e });
+      } catch (i) {
+        this._actionError = g(i);
+      } finally {
+        this._toggling = !1, this._loadStatus(this._seq), this._load(!1);
+      }
+    }
+  }
+  async _setUnlocked(e, t) {
+    if (!(!this.hass || this._busy)) {
+      this._busy = "unlock", this._actionError = "";
+      try {
+        t && e ? await this.hass.callWS({ type: "mcpguard/connections/unlock", connection_id: e.id }) : await this.hass.callWS({
+          type: "mcpguard/connections/lock",
+          ...e ? { connection_id: e.id } : {}
+        });
+      } catch (i) {
+        this._actionError = g(i);
+      } finally {
+        this._busy = "", await this._load(!1);
+      }
+    }
+  }
+  async _allowAnytime(e) {
+    if (!(!this.hass || this._busy || e.length === 0)) {
+      this._busy = "anytime", this._actionError = "";
+      try {
+        await this.hass.callWS({ type: "mcpguard/labels/apply", entity_ids: e, anytime: !0 });
+      } catch (t) {
+        this._actionError = g(t);
+      } finally {
+        this._busy = "", await this._load(!1);
+      }
+    }
+  }
   async _setEnabled(e) {
     const t = this._status?.kill_switch;
     if (!(!this.hass || !t || this._toggling)) {
@@ -2398,7 +2515,7 @@ class ct extends C {
       try {
         await this.hass.callService("switch", e ? "turn_on" : "turn_off", { entity_id: t });
       } catch (i) {
-        this._actionError = b(i);
+        this._actionError = g(i);
       } finally {
         this._toggling = !1, this._loadStatus(this._seq);
       }
@@ -2427,7 +2544,7 @@ class ct extends C {
           decision: t
         });
       } catch (i) {
-        this._actionError = b(i);
+        this._actionError = g(i);
       } finally {
         this._busy = "", await this._load(!1);
       }
@@ -2445,7 +2562,7 @@ class ct extends C {
           profile: i
         });
       } catch (s) {
-        this._actionError = b(s);
+        this._actionError = g(s);
       } finally {
         this._busy = "", await this._load(!1);
       }
@@ -2464,7 +2581,7 @@ class ct extends C {
       try {
         await this.hass.callWS({ type: "mcpguard/connections/revoke", connection_id: e.id }), this._closeRevoke();
       } catch (t) {
-        this._revokeError = b(t);
+        this._revokeError = g(t);
       } finally {
         this._busy = "", await this._load(!1);
       }
@@ -2496,7 +2613,7 @@ class ct extends C {
       });
       this._createdToken = t.token, this._copied = !1, await this._load(!1);
     } catch (t) {
-      this._createError = b(t);
+      this._createError = g(t);
     } finally {
       this._creating = !1;
     }
@@ -2592,7 +2709,13 @@ class ct extends C {
     return typeof t == "string" && t ? t : e;
   }
   _activityTitle(e) {
-    return e.event === "tool_call" ? e.tool ?? "Tool call" : w(e.event);
+    if (e.event === "tool_call")
+      return e.tool ?? "Tool call";
+    if (e.event === "mode_changed") {
+      const t = H.find((i) => i.value === e.detail?.to)?.label ?? String(e.detail?.to ?? "");
+      return e.detail?.source === "quiet_hours" ? `Mode: ${t} (quiet hours)` : `Mode: ${t}`;
+    }
+    return k(e.event);
   }
   _recordTone(e) {
     return e.decision === "allow" ? "allow" : e.decision === "deny" ? "deny" : e.decision === "ask" ? "ask" : e.event.includes("rejected") || e.event.includes("revoked") || e.event.includes("failed") ? "deny" : e.event.includes("created") || e.event.includes("approved") ? "allow" : "neutral";
@@ -2608,9 +2731,9 @@ class ct extends C {
       ["Client", e.client],
       ["Profile", e.profile ? m(e.profile) : null],
       ["Tool", e.tool],
-      ["Decision", e.decision ? be[e.decision] ?? e.decision : null],
-      ["Rule", e.rule ? we(e.rule) : null],
-      ["Outcome", e.outcome ? w(e.outcome) : null],
+      ["Decision", e.decision ? xe[e.decision] ?? e.decision : null],
+      ["Rule", e.rule ? Ae(e.rule) : null],
+      ["Outcome", e.outcome ? k(e.outcome) : null],
       ["Entities", e.resolved_entities.map((s) => this._entityName(s)).join(", ")],
       ["Arguments", t(e.args) ? null : JSON.stringify(e.args)],
       ["Detail", t(e.detail) ? null : JSON.stringify(e.detail)],
@@ -2694,11 +2817,13 @@ class ct extends C {
       `Created ${this._formatDate(e.created_at)}`
     ];
     e.last_ip && s.push(`Last IP ${e.last_ip}`), t && s.push("No approval prompts");
-    const a = this._profiles.map((r) => ({
-      value: r.name,
-      label: m(r.name),
-      secondary: r.ask_tier ? "Approvals enabled" : "No approval prompts",
-      disabled: t && r.ask_tier
+    const a = e.unlocked_until !== null ? Math.max(0, e.unlocked_until - Date.now() / 1e3) : 0, r = e.locked ? l`<span class="badge neutral"><ha-icon icon="mdi:lock-outline"></ha-icon>Locked</span>` : e.unlocked_until !== null ? l`<span class="badge allow"
+            ><ha-icon icon="mdi:lock-open-variant-outline"></ha-icon>Unlocked · ${pt(a)}</span
+          >` : c, d = this._profiles.map((o) => ({
+      value: o.name,
+      label: m(o.name),
+      secondary: o.ask_tier ? "Approvals enabled" : "No approval prompts",
+      disabled: t && o.ask_tier
     }));
     return l`
       <div class="row">
@@ -2709,6 +2834,7 @@ class ct extends C {
           <div class="row-title">
             <span>${e.client_name}</span>
             <span class="badge">${t ? "Static token" : "OAuth"}</span>
+            ${r}
           </div>
           <div class="row-meta">${s.join(" · ")}</div>
         </div>
@@ -2716,13 +2842,22 @@ class ct extends C {
           <ha-select
             class="profile-select"
             label="Profile"
-            .options=${a}
+            .options=${d}
             .value=${e.profile}
-            .disabled=${i || a.length === 0}
-            @selected=${(r) => {
-      this._changeProfile(e, r);
+            .disabled=${i || d.length === 0}
+            @selected=${(o) => {
+      this._changeProfile(e, o);
     }}
           ></ha-select>
+          ${e.locked && this._mode() !== "quiet" ? l`<ha-button appearance="outlined" ?disabled=${i} @click=${() => {
+      this._setUnlocked(e, !0);
+    }}
+                >Unlock</ha-button
+              >` : e.unlocked_until !== null ? l`<ha-button appearance="plain" ?disabled=${i} @click=${() => {
+      this._setUnlocked(e, !1);
+    }}
+                  >Lock</ha-button
+                >` : c}
           <ha-button
             appearance="plain"
             variant="danger"
@@ -2802,14 +2937,24 @@ class ct extends C {
                 ${this._connections.length === 0 ? "No active connections" : `${this._connections.length} active ${this._connections.length === 1 ? "connection" : "connections"}`}
               </p>
             </div>
-            <ha-button
-              appearance="outlined"
-              ?disabled=${e.length === 0 || !!this._busy}
-              @click=${this._openCreate}
-            >
-              <ha-icon slot="start" icon="mdi:plus"></ha-icon>
-              Create static token
-            </ha-button>
+            <div class="head-actions">
+              ${this._connections.some((t) => t.unlocked_until !== null) ? l`<ha-button
+                    appearance="plain"
+                    ?disabled=${!!this._busy}
+                    @click=${() => {
+      this._setUnlocked(null, !1);
+    }}
+                    >Lock all</ha-button
+                  >` : c}
+              <ha-button
+                appearance="outlined"
+                ?disabled=${e.length === 0 || !!this._busy}
+                @click=${this._openCreate}
+              >
+                <ha-icon slot="start" icon="mdi:plus"></ha-icon>
+                Create static token
+              </ha-button>
+            </div>
           </div>
           <div class="card-body">
             ${this._connections.length === 0 ? this._renderEmpty(
@@ -2827,8 +2972,8 @@ class ct extends C {
     return (t !== "all" && !e.includes(t) ? [t, ...e] : e).map((s) => ({ value: s, label: s }));
   }
   _renderActivityRecord(e) {
-    const t = this._recordTone(e), i = e.decision ? be[e.decision] ?? w(e.decision) : "", s = [this._formatTime(e.ts)];
-    return e.client && s.push(e.client), e.outcome && e.outcome !== "ok" && e.outcome !== e.event && e.outcome !== "denied" && s.push(e.outcome.replaceAll("_", " ")), e.rule && s.push(we(e.rule)), e.duration_ms !== null && e.duration_ms !== void 0 && s.push(`${e.duration_ms} ms`), e.resolved_entities.length && s.push(`${e.resolved_entities.length} ${e.resolved_entities.length === 1 ? "entity" : "entities"}`), l`
+    const t = this._recordTone(e), i = e.detail?.lock_blocked ? ht(e.args) : [], s = e.decision ? xe[e.decision] ?? k(e.decision) : "", a = [this._formatTime(e.ts)];
+    return e.client && a.push(e.client), e.outcome && e.outcome !== "ok" && e.outcome !== e.event && e.outcome !== "denied" && a.push(e.outcome.replaceAll("_", " ")), e.rule && a.push(Ae(e.rule)), e.duration_ms !== null && e.duration_ms !== void 0 && a.push(`${e.duration_ms} ms`), e.resolved_entities.length && a.push(`${e.resolved_entities.length} ${e.resolved_entities.length === 1 ? "entity" : "entities"}`), l`
       <div class="row activity-row">
         <div class="icon-tile ${t}">
           <ha-icon icon=${this._recordIcon(e)}></ha-icon>
@@ -2836,13 +2981,26 @@ class ct extends C {
         <div class="row-main">
           <div class="row-title">
             <span>${this._activityTitle(e)}</span>
-            ${i ? l`<span class="badge ${t}">${i}</span>` : c}
+            ${s ? l`<span class="badge ${t}">${s}</span>` : c}
+            ${e.detail?.lock_blocked ? l`<span class="badge neutral">Locked</span>` : c}
           </div>
-          <div class="row-meta">${s.join(" · ")}</div>
+          <div class="row-meta">${a.join(" · ")}</div>
+          ${i.length ? l`<div class="row-meta">
+                Blocked by the lock: ${i.map((r) => this._entityName(r)).join(", ")}
+                <ha-button
+                  size="s"
+                  appearance="plain"
+                  ?disabled=${!!this._busy}
+                  @click=${() => {
+      this._allowAnytime(i);
+    }}
+                  >Allow anytime</ha-button
+                >
+              </div>` : c}
           <details class="record-details">
             <summary>Details</summary>
             <dl class="fields">
-              ${this._recordFields(e).map(([a, r]) => l`<dt>${a}</dt><dd>${r}</dd>`)}
+              ${this._recordFields(e).map(([r, d]) => l`<dt>${r}</dt><dd>${d}</dd>`)}
             </dl>
           </details>
         </div>
@@ -3070,22 +3228,51 @@ class ct extends C {
               >Open Repairs</a
             >
           </ha-alert>` : c}
-      ${t === !0 ? l`<div class="status-strip">
-            <span class="status-dot"></span>
-            <span>Agent access is on</span>
-            <ha-button
-              appearance="plain"
-              variant="danger"
-              size="s"
-              ?loading=${this._toggling}
-              ?disabled=${this._toggling || !e.kill_switch}
-              @click=${() => {
+      ${t === !0 ? this._renderModeStrip(e) : c}
+    `;
+  }
+  _renderModeStrip(e) {
+    const t = this._mode() ?? "locked", i = H.find((a) => a.value === t) ?? H[1], s = e.quiet_hours;
+    return l`<div class="mode-strip">
+      <div class="mode-group" role="radiogroup" aria-label="Access mode">
+        ${H.map(
+      (a) => l`<ha-button
+            role="radio"
+            aria-checked=${a.value === t ? "true" : "false"}
+            size="s"
+            appearance=${a.value === t ? "filled" : "plain"}
+            variant=${a.value === t ? "brand" : "neutral"}
+            ?disabled=${this._toggling || !e.mode_entity}
+            @click=${() => {
+        this._setMode(a.value);
+      }}
+          >
+            <ha-icon slot="start" icon=${a.icon}></ha-icon>${a.label}
+          </ha-button>`
+    )}
+        <ha-button
+          size="s"
+          appearance="plain"
+          variant="danger"
+          ?loading=${this._toggling}
+          ?disabled=${this._toggling || !e.kill_switch}
+          @click=${() => {
       this._setEnabled(!1);
     }}
-              >Turn off</ha-button
-            >
-          </div>` : c}
-    `;
+          >Off</ha-button
+        >
+      </div>
+      <div class="mode-help">
+        ${i.help}
+        ${s ? l` Quiet hours ${s.start}–${s.end}.` : c}
+        <a
+          href="/config/scene/dashboard"
+          @click=${(a) => this._goTo(a, "/config/scene/dashboard")}
+          >Set it from scenes and automations</a
+        >
+        (entity <code>${e.mode_entity ?? "select.mcpguard_mode"}</code>).
+      </div>
+    </div>`;
   }
   _renderTabPanel() {
     const e = this._tab;
@@ -3104,7 +3291,7 @@ class ct extends C {
     `;
   }
   _isAccess() {
-    return ye.includes(this._tab);
+    return $e.includes(this._tab);
   }
   _access() {
     return this.shadowRoot?.querySelector("mcpguard-access") ?? null;
@@ -3134,7 +3321,7 @@ class ct extends C {
           aria-orientation="horizontal"
           @keydown=${this._onTabKeydown}
         >
-          ${ge.map((e) => this._renderTab(e.id, e.label))}
+          ${be.map((e) => this._renderTab(e.id, e.label))}
         </nav>
         ${this._actionError ? l`<ha-alert
               alert-type="error"
@@ -3159,7 +3346,7 @@ class ct extends C {
     `;
   }
   static {
-    this.styles = Q`
+    this.styles = te`
     :host {
       display: block;
       color: var(--primary-text-color);
@@ -3484,19 +3671,35 @@ class ct extends C {
       font-size: 13px;
       font-weight: 500;
     }
-    .status-strip {
+    .head-actions {
       align-items: center;
-      color: var(--secondary-text-color);
       display: flex;
-      font-size: 13px;
+      flex-wrap: wrap;
       gap: 8px;
+      justify-content: flex-end;
+    }
+    .mode-strip {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
       margin: -4px 0 8px;
     }
-    .status-dot {
-      background: var(--success-color, #43a047);
-      border-radius: 50%;
-      height: 8px;
-      width: 8px;
+    .mode-group {
+      align-items: center;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .mode-help {
+      color: var(--secondary-text-color);
+      font-size: 13px;
+    }
+    .mode-help a {
+      color: var(--primary-color);
+    }
+    .badge ha-icon {
+      --mdc-icon-size: 14px;
+      margin-right: 2px;
     }
     .filters {
       align-items: center;
@@ -3644,4 +3847,4 @@ class ct extends C {
   `;
   }
 }
-customElements.get("mcpguard-panel") || customElements.define("mcpguard-panel", ct);
+customElements.get("mcpguard-panel") || customElements.define("mcpguard-panel", ut);

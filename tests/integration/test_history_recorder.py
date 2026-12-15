@@ -109,6 +109,41 @@ async def test_bucketed_history_without_statistics(hass: HomeAssistant, client: 
     assert series["rows"][-1][1:] == [40.0, 10.0, 100.0]  # 100 is the state the fixture set first
 
 
+async def test_queries_are_bounded_by_the_point_budget(
+    hass: HomeAssistant, client: Any, token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding 3: a long explicit range never loads more than about max_points rows."""
+    from homeassistant.components.recorder import history as rh, statistics as rs
+
+    start = await _import_hours(hass, 72)
+    seen: dict[str, Any] = {}
+    real_stats, real_changes = rs.statistics_during_period, rh.state_changes_during_period
+
+    def stats(hass: HomeAssistant, start_time: Any, end_time: Any, *args: Any) -> Any:
+        seen["stats_span"] = end_time - start_time
+        return real_stats(hass, start_time, end_time, *args)
+
+    def changes(*args: Any, **kwargs: Any) -> Any:
+        seen["raw_limit"] = kwargs.get("limit")
+        return real_changes(*args, **kwargs)
+
+    monkeypatch.setattr(rs, "statistics_during_period", stats)
+    monkeypatch.setattr(rh, "state_changes_during_period", changes)
+    args = {"entity_id": "sensor.power", "start": start, "resolution": "hour", "max_points": 20}
+    page = (await call(client, token, "get_history", args))["structuredContent"]
+    assert seen["stats_span"] <= timedelta(hours=21)  # not the whole 72 hours
+    (series,) = page["series"]
+    assert len(series["rows"]) == 20 and page["truncated"] is True
+    assert series["next_start"] > series["rows"][-1][0]
+    # Sparse data: fewer rows than the budget in the clamped window still pages on to the end.
+    late = dt_util.parse_datetime(start) - timedelta(days=60)
+    sparse = (await call(client, token, "get_history", {**args, "start": late.isoformat()}))["structuredContent"]
+    assert sparse["truncated"] is True and "next_start" in sparse["series"][0]
+    raw = {"entity_id": "sensor.power", "hours": 24, "resolution": "raw", "max_points": 10}
+    await call(client, token, "get_history", raw)
+    assert seen["raw_limit"] == 11
+
+
 async def test_empty_range_carries_warning(hass: HomeAssistant, client: Any, token: str) -> None:
     got = await call(
         client, token, "get_history", {"entity_id": "sensor.power", "start": "2020-01-01", "end": "2020-01-02"}

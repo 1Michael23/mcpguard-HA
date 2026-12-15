@@ -9,7 +9,8 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
-from ..const import MAX_RESPONSE_CHARS, NAME, SERVER_INSTRUCTIONS, TEXT, VERSION
+from .. import access
+from ..const import MAX_RESPONSE_CHARS, MODE_QUIET, NAME, SERVER_INSTRUCTIONS, TEXT, VERSION
 from .tools import TOOLS, ToolContext, ToolError, tool_result, visible_tools
 
 if TYPE_CHECKING:
@@ -98,6 +99,18 @@ async def handle(rt: Runtime, conn: Connection, msg: Any, source_ip: str | None)
     return error(id_, METHOD_NOT_FOUND, "method not found")
 
 
+def _with_lock_notice(out: dict[str, Any], notice: str) -> dict[str, Any]:
+    """§10.8: the same notice on every answer while locked, whatever was asked (no scope oracle)."""
+    structured = out.get("structuredContent")
+    if not isinstance(structured, dict):
+        return out
+    return {
+        **out,
+        "structuredContent": {**structured, "locked": True, "notice": notice},
+        "content": [*out.get("content", []), {"type": "text", "text": notice}],
+    }
+
+
 async def call_tool(rt: Runtime, conn: Connection, params: dict[str, Any], source_ip: str | None) -> dict[str, Any]:
     """The §5.3 pipeline for read tools. Policy denials are tool results, not JSON-RPC errors."""
     name = params.get("name")
@@ -125,6 +138,10 @@ async def call_tool(rt: Runtime, conn: Connection, params: dict[str, Any], sourc
     if not rt.enabled:
         ctx.finish(rec, decision="deny", rule="kill_switch", outcome="denied")
         return tool_result({"decision": "deny", "reason": "disabled"}, TEXT["disabled"], is_error=True)
+    ctx.locked = access.is_locked(rt, conn)
+    ctx.quiet = rt.mode == MODE_QUIET
+    if ctx.locked:
+        rec.detail["locked"] = True
     if not rt.limit_read_conn.hit(conn.id):
         ctx.finish(rec, decision="deny", rule="rate_limit", outcome="rate_limited")
         return tool_result({"decision": "deny", "reason": "rate_limited"}, TEXT["rate_limited"], is_error=True)
@@ -149,6 +166,11 @@ async def call_tool(rt: Runtime, conn: Connection, params: dict[str, Any], sourc
         _LOGGER.exception("Tool %s failed", name)
         ctx.finish(rec, outcome="internal_error")
         return tool_result({"error": "internal error"}, "Internal error.", is_error=True)
+    if ctx.lock_blocked:
+        rec.detail["lock_blocked"] = True  # the Activity tab's "Locked" badge
+        access.request_unlock(rt, conn, name)
+    if ctx.locked:
+        out = _with_lock_notice(out, TEXT["quiet" if ctx.quiet else "locked"])
     if len(json.dumps(out, default=str)) > MAX_RESPONSE_CHARS:
         ctx.finish(rec, outcome="too_large")
         return tool_result({"error": "result too large"}, "The result is too large; narrow the request.", is_error=True)

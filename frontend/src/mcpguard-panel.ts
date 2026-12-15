@@ -42,6 +42,8 @@ interface ConnectionInfo {
   last_used_at: number | null;
   last_ip: string | null;
   revoked: boolean;
+  locked: boolean;
+  unlocked_until: number | null;
 }
 
 interface ConnectionRequest {
@@ -80,9 +82,37 @@ interface StatusInfo {
   connector_url: string | null;
   kill_switch: string | null;
   enabled: boolean;
+  mode: AccessMode;
+  mode_entity: string | null;
+  quiet_hours: { start: string; end: string } | null;
+  unlock_hours: number | null;
   policy_valid: boolean;
   issues: string[];
 }
+
+type AccessMode = "open" | "locked" | "quiet";
+
+// §10.8: one control for the access mode; the kill switch is the "Off" beside it.
+const MODES: { value: AccessMode; label: string; icon: string; help: string }[] = [
+  {
+    value: "quiet",
+    label: "Quiet",
+    icon: "mdi:weather-night",
+    help: "Only AI anytime entities work, and nothing is sent to your phone.",
+  },
+  {
+    value: "locked",
+    label: "Locked",
+    icon: "mdi:lock-outline",
+    help: "Clients reach only AI anytime entities until you unlock them from the prompt on your phone.",
+  },
+  {
+    value: "open",
+    label: "Open",
+    icon: "mdi:lock-open-variant-outline",
+    help: "Clients can use everything their profile allows.",
+  },
+];
 
 interface Choice {
   value: string;
@@ -113,6 +143,29 @@ type SelectEvent = CustomEvent<{ value?: string | number }>;
 
 const DECISION_LABEL: Record<string, string> = { allow: "Allowed", deny: "Denied", ask: "Asked" };
 
+/** Entity IDs an agent named in a tool call's arguments (get_state, get_history, control). */
+function namedEntities(args: unknown): string[] {
+  if (!args || typeof args !== "object") return [];
+  const a = args as Record<string, unknown>;
+  const target = (a.target && typeof a.target === "object" ? a.target : {}) as Record<string, unknown>;
+  const ids = [a.entity_ids, a.entity_id, target.entity_id].flatMap((v) => (Array.isArray(v) ? v : v ? [v] : []));
+  const clean = ids
+    .filter((v): v is string => typeof v === "string")
+    .flatMap((v) => v.split(","))
+    .map((v) => v.trim().toLowerCase())
+    .filter((v) => /^[a-z_]+\.[a-z0-9_]+$/.test(v));
+  return [...new Set(clean)].slice(0, 20);
+}
+
+function formatDuration(seconds: number): string {
+  // Compact on purpose: badges capitalise words, and "1h 59m" survives that.
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
+}
+
 function releaseSubscription(unsubscribe: () => void | Promise<void>): void {
   try {
     void Promise.resolve(unsubscribe()).catch(() => undefined);
@@ -131,6 +184,10 @@ const RULE_TEXT: Record<string, string> = {
   empty: "no entity matched",
   group_depth: "groups nested too deep",
   invariant: "always denied",
+  locked: "locked (not AI anytime)",
+  quiet: "quiet mode",
+  unresolved: "entity missing or hidden",
+  read_denied: "not readable",
   default: "not labelled",
   "limit:entities_per_call": "too many entities in one call",
 };
@@ -528,6 +585,65 @@ class McpGuardPanel extends LitElement {
     return this._status?.enabled;
   }
 
+  /** Live mode from the select entity, so scenes and automations show up at once. */
+  private _mode(): AccessMode | undefined {
+    const id = this._status?.mode_entity;
+    const state = id ? this.hass?.states?.[id]?.state : undefined;
+    if (state === "open" || state === "locked" || state === "quiet") return state;
+    return this._status?.mode;
+  }
+
+  private async _setMode(mode: AccessMode): Promise<void> {
+    const id = this._status?.mode_entity;
+    if (!this.hass || !id || this._toggling || mode === this._mode()) return;
+    this._toggling = true;
+    this._actionError = "";
+    try {
+      await this.hass.callService("select", "select_option", { entity_id: id, option: mode });
+    } catch (error) {
+      this._actionError = errorMessage(error);
+    } finally {
+      this._toggling = false;
+      void this._loadStatus(this._seq);
+      void this._load(false);
+    }
+  }
+
+  private async _setUnlocked(connection: ConnectionInfo | null, unlock: boolean): Promise<void> {
+    if (!this.hass || this._busy) return;
+    this._busy = "unlock";
+    this._actionError = "";
+    try {
+      if (unlock && connection) {
+        await this.hass.callWS({ type: "mcpguard/connections/unlock", connection_id: connection.id });
+      } else {
+        await this.hass.callWS({
+          type: "mcpguard/connections/lock",
+          ...(connection ? { connection_id: connection.id } : {}),
+        });
+      }
+    } catch (error) {
+      this._actionError = errorMessage(error);
+    } finally {
+      this._busy = "";
+      await this._load(false);
+    }
+  }
+
+  private async _allowAnytime(entityIds: string[]): Promise<void> {
+    if (!this.hass || this._busy || entityIds.length === 0) return;
+    this._busy = "anytime";
+    this._actionError = "";
+    try {
+      await this.hass.callWS({ type: "mcpguard/labels/apply", entity_ids: entityIds, anytime: true });
+    } catch (error) {
+      this._actionError = errorMessage(error);
+    } finally {
+      this._busy = "";
+      await this._load(false);
+    }
+  }
+
   private async _setEnabled(on: boolean): Promise<void> {
     const id = this._status?.kill_switch;
     if (!this.hass || !id || this._toggling) return;
@@ -809,6 +925,10 @@ class McpGuardPanel extends LitElement {
     if (record.event === "tool_call") {
       return record.tool ?? "Tool call";
     }
+    if (record.event === "mode_changed") {
+      const to = MODES.find((m) => m.value === record.detail?.to)?.label ?? String(record.detail?.to ?? "");
+      return record.detail?.source === "quiet_hours" ? `Mode: ${to} (quiet hours)` : `Mode: ${to}`;
+    }
     return humanize(record.event);
   }
 
@@ -958,6 +1078,15 @@ class McpGuardPanel extends LitElement {
     ];
     if (connection.last_ip) meta.push(`Last IP ${connection.last_ip}`);
     if (isStatic) meta.push("No approval prompts");
+    const unlockedFor =
+      connection.unlocked_until !== null ? Math.max(0, connection.unlocked_until - Date.now() / 1000) : 0;
+    const lockChip = connection.locked
+      ? html`<span class="badge neutral"><ha-icon icon="mdi:lock-outline"></ha-icon>Locked</span>`
+      : connection.unlocked_until !== null
+        ? html`<span class="badge allow"
+            ><ha-icon icon="mdi:lock-open-variant-outline"></ha-icon>Unlocked · ${formatDuration(unlockedFor)}</span
+          >`
+        : nothing;
     const profileOptions: SelectOption[] = this._profiles.map((profile) => ({
       value: profile.name,
       label: profileName(profile.name),
@@ -973,6 +1102,7 @@ class McpGuardPanel extends LitElement {
           <div class="row-title">
             <span>${connection.client_name}</span>
             <span class="badge">${isStatic ? "Static token" : "OAuth"}</span>
+            ${lockChip}
           </div>
           <div class="row-meta">${meta.join(" · ")}</div>
         </div>
@@ -985,6 +1115,15 @@ class McpGuardPanel extends LitElement {
             .disabled=${busy || profileOptions.length === 0}
             @selected=${(event: SelectEvent) => void this._changeProfile(connection, event)}
           ></ha-select>
+          ${connection.locked && this._mode() !== "quiet"
+            ? html`<ha-button appearance="outlined" ?disabled=${busy} @click=${() => void this._setUnlocked(connection, true)}
+                >Unlock</ha-button
+              >`
+            : connection.unlocked_until !== null
+              ? html`<ha-button appearance="plain" ?disabled=${busy} @click=${() => void this._setUnlocked(connection, false)}
+                  >Lock</ha-button
+                >`
+              : nothing}
           <ha-button
             appearance="plain"
             variant="danger"
@@ -1071,14 +1210,24 @@ class McpGuardPanel extends LitElement {
                   : `${this._connections.length} active ${this._connections.length === 1 ? "connection" : "connections"}`}
               </p>
             </div>
-            <ha-button
-              appearance="outlined"
-              ?disabled=${noAsk.length === 0 || Boolean(this._busy)}
-              @click=${this._openCreate}
-            >
-              <ha-icon slot="start" icon="mdi:plus"></ha-icon>
-              Create static token
-            </ha-button>
+            <div class="head-actions">
+              ${this._connections.some((c) => c.unlocked_until !== null)
+                ? html`<ha-button
+                    appearance="plain"
+                    ?disabled=${Boolean(this._busy)}
+                    @click=${() => void this._setUnlocked(null, false)}
+                    >Lock all</ha-button
+                  >`
+                : nothing}
+              <ha-button
+                appearance="outlined"
+                ?disabled=${noAsk.length === 0 || Boolean(this._busy)}
+                @click=${this._openCreate}
+              >
+                <ha-icon slot="start" icon="mdi:plus"></ha-icon>
+                Create static token
+              </ha-button>
+            </div>
           </div>
           <div class="card-body">
             ${this._connections.length === 0
@@ -1102,6 +1251,7 @@ class McpGuardPanel extends LitElement {
 
   private _renderActivityRecord(record: AuditRecord) {
     const tone = this._recordTone(record);
+    const blocked = record.detail?.lock_blocked ? namedEntities(record.args) : [];
     // Only decisions get a badge; for other events the title already says what happened.
     const badge = record.decision ? DECISION_LABEL[record.decision] ?? humanize(record.decision) : "";
     const meta: string[] = [this._formatTime(record.ts)];
@@ -1123,8 +1273,21 @@ class McpGuardPanel extends LitElement {
           <div class="row-title">
             <span>${this._activityTitle(record)}</span>
             ${badge ? html`<span class="badge ${tone}">${badge}</span>` : nothing}
+            ${record.detail?.lock_blocked ? html`<span class="badge neutral">Locked</span>` : nothing}
           </div>
           <div class="row-meta">${meta.join(" · ")}</div>
+          ${blocked.length
+            ? html`<div class="row-meta">
+                Blocked by the lock: ${blocked.map((id) => this._entityName(id)).join(", ")}
+                <ha-button
+                  size="s"
+                  appearance="plain"
+                  ?disabled=${Boolean(this._busy)}
+                  @click=${() => void this._allowAnytime(blocked)}
+                  >Allow anytime</ha-button
+                >
+              </div>`
+            : nothing}
           <details class="record-details">
             <summary>Details</summary>
             <dl class="fields">
@@ -1380,22 +1543,50 @@ class McpGuardPanel extends LitElement {
             >
           </ha-alert>`
         : nothing}
-      ${enabled === true
-        ? html`<div class="status-strip">
-            <span class="status-dot"></span>
-            <span>Agent access is on</span>
-            <ha-button
-              appearance="plain"
-              variant="danger"
-              size="s"
-              ?loading=${this._toggling}
-              ?disabled=${this._toggling || !status.kill_switch}
-              @click=${() => void this._setEnabled(false)}
-              >Turn off</ha-button
-            >
-          </div>`
-        : nothing}
+      ${enabled === true ? this._renderModeStrip(status) : nothing}
     `;
+  }
+
+  private _renderModeStrip(status: StatusInfo) {
+    const mode = this._mode() ?? "locked";
+    const current = MODES.find((m) => m.value === mode) ?? MODES[1];
+    const quiet = status.quiet_hours;
+    return html`<div class="mode-strip">
+      <div class="mode-group" role="radiogroup" aria-label="Access mode">
+        ${MODES.map(
+          (m) => html`<ha-button
+            role="radio"
+            aria-checked=${m.value === mode ? "true" : "false"}
+            size="s"
+            appearance=${m.value === mode ? "filled" : "plain"}
+            variant=${m.value === mode ? "brand" : "neutral"}
+            ?disabled=${this._toggling || !status.mode_entity}
+            @click=${() => void this._setMode(m.value)}
+          >
+            <ha-icon slot="start" icon=${m.icon}></ha-icon>${m.label}
+          </ha-button>`,
+        )}
+        <ha-button
+          size="s"
+          appearance="plain"
+          variant="danger"
+          ?loading=${this._toggling}
+          ?disabled=${this._toggling || !status.kill_switch}
+          @click=${() => void this._setEnabled(false)}
+          >Off</ha-button
+        >
+      </div>
+      <div class="mode-help">
+        ${current.help}
+        ${quiet ? html` Quiet hours ${quiet.start}–${quiet.end}.` : nothing}
+        <a
+          href="/config/scene/dashboard"
+          @click=${(event: Event) => this._goTo(event, "/config/scene/dashboard")}
+          >Set it from scenes and automations</a
+        >
+        (entity <code>${status.mode_entity ?? "select.mcpguard_mode"}</code>).
+      </div>
+    </div>`;
   }
 
   private _renderTabPanel() {
@@ -1802,19 +1993,35 @@ class McpGuardPanel extends LitElement {
       font-size: 13px;
       font-weight: 500;
     }
-    .status-strip {
+    .head-actions {
       align-items: center;
-      color: var(--secondary-text-color);
       display: flex;
-      font-size: 13px;
+      flex-wrap: wrap;
       gap: 8px;
+      justify-content: flex-end;
+    }
+    .mode-strip {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
       margin: -4px 0 8px;
     }
-    .status-dot {
-      background: var(--success-color, #43a047);
-      border-radius: 50%;
-      height: 8px;
-      width: 8px;
+    .mode-group {
+      align-items: center;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .mode-help {
+      color: var(--secondary-text-color);
+      font-size: 13px;
+    }
+    .mode-help a {
+      color: var(--primary-color);
+    }
+    .badge ha-icon {
+      --mdc-icon-size: 14px;
+      margin-right: 2px;
     }
     .filters {
       align-items: center;

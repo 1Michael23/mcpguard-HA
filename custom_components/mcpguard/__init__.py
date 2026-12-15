@@ -13,34 +13,39 @@ from homeassistant.auth.const import GROUP_ID_USER
 from homeassistant.config_entries import ConfigEntry
 import homeassistant.const as ha_const
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, Platform
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
-from . import panel, websocket, websocket_policy
+from . import access, panel, websocket, websocket_policy
 from .approvals.broker import Broker
 from .audit import AuditLog
 from .const import (
     APPROVER_REPORT_DAYS,
     CONF_APPROVER_DEVICES,
     CONF_EXTERNAL_URL,
+    CONF_LABELS,
     CONF_PANEL_APPROVERS,
     CONF_SYSTEM_USER,
     DOMAIN,
+    LABEL_ANYTIME,
     MIN_HA_VERSION,
+    MODE_LOCKED,
+    MODE_QUIET,
     NAME,
     PRM_WELL_KNOWN,
 )
 from .http import mcp_view, oauth
+from .policy.presets import ensure_label
 from .policy.schema import PolicyError, parse_policy
 from .runtime import RateLimiter, Runtime
 from .store import TokenStore
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
+PLATFORMS = [Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 VIEWS_REGISTERED = f"{DOMAIN}_views"
 
 type McpGuardConfigEntry = ConfigEntry[Runtime]
@@ -54,6 +59,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> bool:
     await _ensure_system_user(hass, entry)
+    _ensure_anytime_label(hass, entry)
 
     try:
         policy, policy_error = parse_policy(dict(entry.options)), None
@@ -112,6 +118,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> 
             _LOGGER.exception("Could not check MCP Guard approver health")
 
     entry.async_on_unload(async_track_time_interval(hass, _housekeeping, timedelta(minutes=10)))
+    if policy is not None and (qh := policy.approvals.quiet_hours) is not None:
+        # §10.8: quiet hours are triggers, not a continuous check: scenes and automations can
+        # change the mode in between, and the last change wins. The restored mode wins at start-up.
+        @callback
+        def _quiet_start(_now: object) -> None:
+            access.set_mode(rt, MODE_QUIET, source="quiet_hours")
+
+        @callback
+        def _quiet_end(_now: object) -> None:
+            if rt.mode == MODE_QUIET:
+                access.set_mode(rt, MODE_LOCKED, source="quiet_hours")
+
+        for when, action in ((qh.start, _quiet_start), (qh.end, _quiet_end)):
+            entry.async_on_unload(async_track_time_change(hass, action, hour=when.hour, minute=when.minute, second=0))
     entry.async_on_unload(entry.add_update_listener(_async_reload))
 
     if hass.is_running:
@@ -156,6 +176,17 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+@callback
+def _ensure_anytime_label(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Entries created before §10.8 have no AI anytime label: add it (before the reload listener)."""
+    labels = entry.options.get(CONF_LABELS)
+    if isinstance(labels, dict) and labels and LABEL_ANYTIME not in labels:
+        label_id = ensure_label(hass, LABEL_ANYTIME)
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, CONF_LABELS: {**labels, LABEL_ANYTIME: label_id}}
+        )
 
 
 async def _ensure_system_user(hass: HomeAssistant, entry: ConfigEntry) -> None:

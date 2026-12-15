@@ -13,7 +13,7 @@ import io
 import math
 from typing import Any, cast
 
-from homeassistant.core import HomeAssistant, State
+from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from ..readfilter import state_value
@@ -27,6 +27,10 @@ PERIODS: dict[str, timedelta] = {
 }
 RESOLUTIONS = ("auto", "raw", *PERIODS)
 STAT_COLUMNS = ("mean", "min", "max", "change")
+# Queries are bounded by the point budget, never by the requested span (a busy sensor over a long
+# range would otherwise load every row into memory only to return max_points of them).
+LONGEST_MONTH = timedelta(days=31)
+RAW_SCAN_MAX = 50_000  # state changes read at most to bucket one page of raw history
 
 
 def iso(when: datetime) -> str:
@@ -60,34 +64,36 @@ def pick_resolution(requested: str, span: timedelta, budget: int) -> str:
     return "raw" if span <= timedelta(hours=24) else finest_period(span, budget)
 
 
-async def _raw(hass: HomeAssistant, entity_id: str, start: datetime, end: datetime) -> list[tuple[datetime, str]]:
+async def _raw(
+    hass: HomeAssistant, entity_id: str, start: datetime, end: datetime, limit: int
+) -> list[tuple[datetime, str]]:
+    """State changes (not attribute-only updates) from `start`, oldest first, at most about `limit`."""
     from homeassistant.components.recorder import get_instance, history  # noqa: PLC0415
 
     raw = await get_instance(hass).async_add_executor_job(
-        lambda: history.get_significant_states(
-            hass,
-            start,
-            end,
-            [entity_id],
-            None,
-            include_start_time_state=True,
-            significant_changes_only=True,
-            minimal_response=False,
-            no_attributes=True,
+        lambda: history.state_changes_during_period(
+            hass, start, end, entity_id, no_attributes=True, limit=limit, include_start_time_state=True
         )
     )
-    points: list[tuple[datetime, str]] = []
-    for item in raw.get(entity_id, []):
-        if isinstance(item, State):
-            points.append((max(item.last_changed, start), item.state))
-        elif isinstance(item, dict) and "s" in item:  # compressed format
-            ts = item.get("lu") or item.get("lc")
-            when = datetime.fromtimestamp(ts, dt_util.UTC) if isinstance(ts, (int, float)) else start
-            points.append((max(when, start), str(item["s"])))
-        elif isinstance(item, dict) and "state" in item:
-            when = dt_util.parse_datetime(str(item.get("last_changed", ""))) or start
-            points.append((max(when, start), str(item["state"])))
+    points = [(max(item.last_changed, start), item.state) for item in raw.get(entity_id, [])]
+    points.sort(key=lambda p: p[0])
     return points
+
+
+def cut_partial_bucket(
+    points: list[tuple[datetime, str]], start: datetime, width: timedelta, cap: int
+) -> tuple[list[tuple[datetime, str]], datetime | None]:
+    """If the scan hit `cap`, drop the last bucket (it may be incomplete) and say where to resume.
+
+    A single bucket with more than `cap` changes is kept whole (it is the best available summary).
+    """
+    if len(points) < cap:
+        return points, None
+    last = int((points[-1][0] - start) / width)
+    if last == 0:
+        return points, None
+    resume = start + width * last
+    return [p for p in points if p[0] < resume], resume
 
 
 async def _statistics(
@@ -161,12 +167,18 @@ async def series(
     hass: HomeAssistant, entity_id: str, start: datetime, end: datetime, resolution: str, budget: int
 ) -> dict[str, Any]:
     """One entity's series: `columns`, `rows`, and `next_start` when cut at `budget` rows."""
+    resume: datetime | None = None  # where the next page starts when the query was bounded early
     if resolution == "raw":
         columns = ["t", "state"]
-        rows: list[list[Any]] = [[iso(t), _value(v)] for t, v in await _raw(hass, entity_id, start, end)]
+        rows: list[list[Any]] = [[iso(t), _value(v)] for t, v in await _raw(hass, entity_id, start, end, budget + 1)]
         source = "history"
     else:
-        stats = await _statistics(hass, entity_id, start, end, resolution)
+        width = PERIODS[resolution]
+        step = LONGEST_MONTH if resolution == "month" else width  # statistics months are calendar months
+        query_end = min(end, start + step * (budget + 1))
+        if query_end < end:
+            resume = query_end
+        stats = await _statistics(hass, entity_id, start, query_end, resolution)
         if stats:
             source = "statistics"
             present = [c for c in STAT_COLUMNS if any(row.get(c) is not None for row in stats)]
@@ -177,7 +189,11 @@ async def series(
             ]
         else:
             source = "history"
-            raw_rows, numeric = _bucket(await _raw(hass, entity_id, start, end), start, PERIODS[resolution])
+            points, cut = cut_partial_bucket(
+                await _raw(hass, entity_id, start, query_end, RAW_SCAN_MAX), start, width, RAW_SCAN_MAX
+            )
+            resume = cut or resume
+            raw_rows, numeric = _bucket(points, start, width)
             if numeric:
                 columns = ["t", "mean", "min", "max"]
                 rows = [row[:4] for row in raw_rows]
@@ -190,6 +206,8 @@ async def series(
     if len(rows) > budget:
         out["next_start"] = rows[budget][0]
         rows = rows[:budget]
+    elif resume is not None:
+        out["next_start"] = iso(resume)
     out["rows"] = rows
     return out
 

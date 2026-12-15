@@ -24,6 +24,7 @@ from homeassistant.helpers import (
 )
 from homeassistant.loader import async_get_loaded_integration
 
+from . import access
 from .const import DOMAIN
 from .facts import FactsBuilder
 from .policy.schema import profile_tools
@@ -41,6 +42,8 @@ def async_register(hass: HomeAssistant) -> None:
         ws_profiles_list,
         ws_connections_list,
         ws_connections_revoke,
+        ws_connections_unlock,
+        ws_connections_lock,
         ws_connections_set_profile,
         ws_requests_list,
         ws_requests_decide,
@@ -66,7 +69,10 @@ def ws_status(hass: HomeAssistant, connection: websocket_api.ActiveConnection, m
     if (rt := _rt(hass, connection, msg["id"])) is None:
         return
     # Look the switch up by unique ID: the owner may have renamed its entity ID.
-    kill_switch = er.async_get(hass).async_get_entity_id("switch", DOMAIN, f"{rt.entry.entry_id}_enabled")
+    reg = er.async_get(hass)
+    kill_switch = reg.async_get_entity_id("switch", DOMAIN, f"{rt.entry.entry_id}_enabled")
+    mode_entity = reg.async_get_entity_id("select", DOMAIN, f"{rt.entry.entry_id}_mode")
+    qh = rt.policy.approvals.quiet_hours if rt.policy else None
     issues = [
         issue_id
         for (domain, issue_id), issue in ir.async_get(hass).issues.items()
@@ -78,6 +84,10 @@ def ws_status(hass: HomeAssistant, connection: websocket_api.ActiveConnection, m
             "connector_url": rt.resource if rt.base_url else None,
             "kill_switch": kill_switch,
             "enabled": rt.enabled,
+            "mode": rt.mode,
+            "mode_entity": mode_entity,
+            "quiet_hours": {"start": qh.start.strftime("%H:%M"), "end": qh.end.strftime("%H:%M")} if qh else None,
+            "unlock_hours": rt.policy.approvals.unlock_hours if rt.policy else None,
             "policy_valid": rt.policy is not None,
             "issues": sorted(issues),
         },
@@ -125,7 +135,56 @@ def ws_connections_list(hass: HomeAssistant, connection: websocket_api.ActiveCon
     if (rt := _rt(hass, connection, msg["id"])) is None:
         return
     conns = sorted(rt.store.connections.values(), key=lambda c: c.created_at, reverse=True)
-    connection.send_result(msg["id"], {"connections": [asdict(c) for c in conns if not c.revoked]})
+    connection.send_result(
+        msg["id"],
+        {
+            "connections": [
+                {**asdict(c), "locked": access.is_locked(rt, c), "unlocked_until": access.unlocked_until(rt, c.id)}
+                for c in conns
+                if not c.revoked
+            ]
+        },
+    )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/connections/unlock",
+        vol.Required("connection_id"): str,
+        vol.Optional("hours"): vol.All(int, vol.Range(1, 24)),
+    }
+)
+@callback
+def ws_connections_unlock(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """§10.8: unlock one connection from the panel (an open unlock prompt is approved with it)."""
+    if (rt := _rt(hass, connection, msg["id"])) is None:
+        return
+    conn = rt.store.connections.get(msg["connection_id"])
+    if conn is None or conn.revoked:
+        connection.send_error(msg["id"], "not_found", "unknown connection")
+        return
+    prompt_id = rt.unlock_prompts.get(conn.id)
+    if prompt_id and msg.get("hours") is None and rt.broker.decide_panel(prompt_id, True, connection.user.id):
+        connection.send_result(msg["id"], {"unlocked_until": access.unlocked_until(rt, conn.id)})
+        return
+    if not access.unlock(rt, conn.id, by=connection.user.id, via="panel", hours=msg.get("hours")):
+        connection.send_error(msg["id"], "quiet", "MCP Guard is in quiet mode; change the mode first")
+        return
+    connection.send_result(msg["id"], {"unlocked_until": access.unlocked_until(rt, conn.id)})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/connections/lock", vol.Optional("connection_id"): str}
+)
+@callback
+def ws_connections_lock(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Lock one connection now, or every connection without `connection_id`."""
+    if (rt := _rt(hass, connection, msg["id"])) is None:
+        return
+    count = access.lock(rt, msg.get("connection_id"), by=connection.user.id)
+    connection.send_result(msg["id"], {"locked": count})
 
 
 @websocket_api.require_admin

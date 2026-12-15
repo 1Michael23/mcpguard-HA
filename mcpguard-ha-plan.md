@@ -141,7 +141,7 @@ The primary threat is a **well-meaning agent that is fooled or wrong**, not a ho
 - **P1** No agent-held credential is accepted by any Home Assistant API other than MCP Guard's endpoints.
 - **P2** No HA service is called with a target other than an explicit list of entity IDs that passed policy.
 - **P3** No `ask`-tier action executes without a valid, unexpired, single-use approval from a configured approver.
-- **P4** Nothing an agent can call can approve, change policy, toggle the kill switch, or touch `ai-protected` entities.
+- **P4** Nothing an agent can call can approve, change policy, toggle the kill switch, change the access mode, unlock a connection, or touch `ai-protected` entities.
 - **P5** Denied-domain entities never appear in any tool output, including counts.
 - **P6** Every tool call produces exactly one audit record, written before any side effect.
 
@@ -512,7 +512,8 @@ Returns the connection's profile and capabilities, so the agent does not probe.
   "read": {"entities": 41, "domains": ["climate", "light", "sensor", "switch", "binary_sensor"]},
   "control": {"allow": 6, "ask": 4},
   "scripts": ["script.cool_billy_room"],
-  "approvals": {"available": true, "expiry_seconds": 300, "quiet_hours_now": false},
+  "approvals": {"available": true, "expiry_seconds": 300},
+  "access": {"mode": "locked", "locked": false, "unlocked_until": "2026-12-16T00:32:00+00:00"},
   "limits": {"entities_per_call": 10, "control_calls_per_hour": 30}
 }
 ```
@@ -554,6 +555,8 @@ Built for analysis: several entities, long spans, compact output.
 **Resolution**: `raw` is state changes. Periods give per-bucket `mean`, `min`, `max` (and `change` for meters) from the recorder's long-term statistics when the entity has them (sensors with a `state_class`; kept indefinitely; `5minute` only for the short-term window), otherwise by bucketing recorded states (numbers: mean/min/max; other states: the last state per bucket), which only reach back as far as the recorder keeps states (10 days by default). `auto` is `raw` for spans up to a day (falling back to the finest period that fits if there are too many changes), else the finest period that fits `max_points`.
 
 **Output**: `{"start", "end", "not_visible": n, "truncated": bool, "hint"?, "series": [{"entity_id", "source": statistics|history, "resolution", "unit", "columns": ["t", …], "rows": [[t, …], …], "next_start"?, "warning"?}]}`. Timestamps are UTC ISO 8601 (sub-second precision kept where the recorder has it). A series cut at its share of `max_points` carries `next_start`: call again with `start` set to it, and the top level gets a `hint` saying so. A series whose data does not cover the requested range (empty, or starting later because statistics/retention do not reach back) carries a `warning` saying so, so absent data is not read as no change. With `format: csv` the text content is one long-format table (`entity_id,t,state,mean,min,max,change`) and `structuredContent` keeps the metadata with `row_count` instead of rows, so the data is not sent twice. Columnar rows are the default because they stay structured at nearly CSV's size.
+
+**Bounded queries**: database reads are sized by the point budget, never by the span. Raw changes are read with a row limit of the series' budget plus one; period queries cover at most budget + 1 buckets from `start` (31 days per month); bucketing recorded states reads at most 50,000 changes and, if it hits that, ends the page at the last complete bucket. In each case the series gets `next_start`, so a long explicit range is paged rather than loaded whole.
 
 ### 9.5 `list_areas`
 
@@ -670,7 +673,8 @@ Reads HA's system log, redacts per §12.4, and caps at 200 lines.
 |---|---|
 | `deny` | "Blocked by policy. Do not retry through other tools; explain this to the user." |
 | `pending` | "Waiting for approval on the owner's phone. Ask the user to check their phone, then call get_proposal." |
-| `quiet_hours` | "Approvals are paused during quiet hours, so this was not sent. Try again later." |
+| `locked` | "MCP Guard is locked for this client, so only some entities can be used. The owner can unlock it from their phone or in Home Assistant; tell the user and try again after they do." Added to **every** answer while the connection is locked (as `locked: true` and `notice`), whatever was asked, so it reveals nothing about which entities exist or whether a prompt was sent (§10.8) |
+| `quiet` | "The owner is unavailable (quiet mode); only some entities can be used now. Tell the user; do not retry." Replaces the old `quiet_hours` text for an ask in Quiet mode |
 | `disabled` | "MCP Guard is switched off by the owner." |
 | `rate_limited` | "Too many requests. Wait before trying again." |
 | `needs_approval` | "This action needs the owner's approval, which this version of MCP Guard cannot request yet. Explain this to the user; they can do it in Home Assistant themselves." (until M4) |
@@ -698,6 +702,9 @@ Created by the config flow (names are user-visible; IDs are what HA generates fr
 | `AI ask` | Controllable with approval | read: allow, control: ask |
 | `AI never` | Never visible or controllable, overrides everything | read: deny, control: deny |
 | `AI protected` | Automations agents may never affect (used by invariants) | — |
+| `AI anytime` | May also be used while MCP Guard is locked or quiet (§10.8). Never widens a profile: it only gets past the lock | — |
+
+`AI anytime` is independent of the role labels above: an entity has at most one role label and may additionally carry `AI anytime`. Presets never assign it; it is created at setup and, for existing entries, on the first start after upgrading.
 
 Labels on a device or area apply to their entities, matching HA's own label targeting.
 
@@ -731,7 +738,8 @@ limits:
 
 approvals:
   expiry_seconds: 300
-  quiet_hours: {start: "22:30", end: "07:00"}
+  quiet_hours: {start: "22:30", end: "07:00"}   # switches the mode to Quiet, then back to Locked (§10.8)
+  unlock_hours: 2                               # 1–24; how long an unlock lasts (§10.8)
   batch_max_actions: 5
 ```
 
@@ -757,8 +765,10 @@ Additionally always denied:
 | I4 | No service call carries `area_id`, `device_id`, `label_id`, `floor_id` or `entity_id: all` |
 | I5 | A call whose resolved set exceeds `entities_per_call` is at least `ask` |
 | I6 | An empty resolved set is `deny` |
-| I7 | `run_script` cannot target a script that references an `AI protected` automation (checked at allowlist time via HA's related-entities search) |
+| I7 | `run_script` cannot target a script that references an `AI protected` automation or any of MCP Guard's own entities (such as `select.mcpguard_mode`), checked at allowlist time via HA's related-entities search |
 | I8 | Policy load failure means deny everything |
+| I9 | The access mode and per-connection unlocks are changed only by people and Home Assistant itself (the mode select, scenes, automations, the panel, an unlock tap from an approver), never by an agent. Moving to Open needs an admin user or an automation |
+| I10 | MCP Guard's own entities are labelled `AI never` and are not exposed to HA's voice assistants (Assist, Alexa, Google) |
 
 ### 10.6 Evaluation algorithm
 
@@ -771,6 +781,8 @@ evaluate(profile, verb, resolved_set, call):
         if e.domain in ALWAYS_DENIED or is_special_denied(e):
             return DENY("policy")                                       # I2
         if has_label(e, "ai_never"):  return DENY("policy")
+        if locked and not has_label(e, "ai_anytime"):
+            return DENY("locked")                                       # §10.8, after the invariants
         t = DENY
         if verb == control and read_tier(e) == DENY:
             t = DENY; rule = "read_denied"                              # §12.1: control needs read
@@ -781,10 +793,12 @@ evaluate(profile, verb, resolved_set, call):
     decision = max_strictness(tiers)
     if verb == control and len(resolved_set) > limits.entities_per_call:
         decision = max_strictness([decision, ASK])                      # I5
-    if decision == ASK and (not profile.ask_tier or quiet_hours_now()):
-        decision = DENY("quiet_hours" or "no_ask_tier")
+    if decision == ASK and (not profile.ask_tier or mode == QUIET):
+        decision = DENY("quiet" or "no_ask_tier")
     return decision
 ```
+
+`locked` is true in Quiet mode, and in Locked mode for a connection that is not unlocked (§10.8).
 
 Read tools apply the same function per entity and silently omit denied entities.
 
@@ -796,7 +810,33 @@ Read tools apply the same function per entity and silently omit denied entities.
 | Lights and climate | Look only, plus `AI control` on lights, fans and climate; `AI ask` on smart plugs (switch device class `outlet`). Other switches stay `AI read` |
 | Custom | Creates labels only |
 
-Presets never label entities in always-denied domains, nor configuration or diagnostic entities (`entity_category` set): those are device settings such as camera detection or overtemperature protection, not things to switch. Switches are only asked about when they are plugs because integrations expose many other switches (firewall rules, Wi-Fi, printer settings); the first real-instance run labelled 133 switches `AI ask`. The preview step summarises the result per role and domain, lists ask and control rows first with friendly names, and lets the owner untick entities (for example, plugs on the server rack) before applying.
+Presets never assign `AI anytime`. Presets never label entities in always-denied domains, nor configuration or diagnostic entities (`entity_category` set): those are device settings such as camera detection or overtemperature protection, not things to switch. Switches are only asked about when they are plugs because integrations expose many other switches (firewall rules, Wi-Fi, printer settings); the first real-instance run labelled 133 switches `AI ask`. The preview step summarises the result per role and domain, lists ask and control rows first with friendly names, and lets the owner untick entities (for example, plugs on the server rack) before applying.
+
+### 10.8 Access modes, unlock and AI anytime
+
+Added after an agent made calls at 4:45 am that the owner had not asked for. Three ideas, all native to Home Assistant, and no rule engine:
+
+1. **One mode entity**, `select.mcpguard_mode`: **Open**, **Locked** (the default) or **Quiet**. Being an ordinary select, it works in scenes, automations, schedules, dashboards and voice; a "Goodnight" scene can simply include it. The kill switch stays the hard Off.
+2. **One label**, `AI anytime`, for the few entities usable while locked: the allowlist for unattended, repeated jobs such as a pump check.
+3. **One prompt kind, unlock**, on the existing approval broker (§13): "Unlock {N}h" or "Not now".
+
+| Mode | Agents can use | Phone prompts |
+|---|---|---|
+| Open | Everything their profile allows | Ask-tier approvals only (M4) |
+| Locked | A connection unlocked in the last `unlock_hours`: everything its profile allows. Others: only `AI anytime` entities | An unlock prompt when the lock hid or blocked something |
+| Quiet | Only `AI anytime` entities, for every connection | None; new-connection consent is refused too |
+| Kill switch off | Nothing | None |
+
+Rules:
+
+- **Anytime never widens policy.** The lock check comes after the invariant denials and before the profile rules (§10.6), so `AI never`, always-denied domains, profile rules and "control requires read" all still apply.
+- **Listing while locked is harmless.** Read tools see only the anytime entities the profile can see; everything else answers like a missing entity (P5, B30). Every answer while locked carries the same `locked` notice (§9.12) whatever was asked, and never says whether a prompt was sent, so neither the answer nor the notice is an existence oracle.
+- **Prompts.** Locked mode only, only when the lock actually hid or blocked something in that call, at most one open prompt per connection, and a 30-minute cooldown after "Not now" or expiry. Static tokens never prompt (they are for unattended jobs); the panel can still unlock them.
+- **Unlock** lasts `approvals.unlock_hours` (default 2, 1–24) from the tap, for that connection only. Unlocks are held in memory, so a restart or a policy save re-locks every connection, which is the safe direction. The panel can unlock or lock a connection, or lock all.
+- **Entering Quiet** re-locks every connection and withdraws open unlock prompts.
+- **Quiet hours are triggers.** `approvals.quiet_hours` switches the mode to Quiet at the start and, if it is still Quiet, back to Locked at the end. The last change wins, as with any HA entity. Anything smarter (scene activation, a phone's Focus or sleep sensor, presence) is an ordinary automation that sets the select.
+- **Loosening needs a person with authority.** Selecting Open from a call by a non-admin user is refused (`mode_open_admin`); admins and automations may. Stricter modes are always allowed.
+- **Restore.** The select restores its last state on restart; a new install starts Locked. Mode changes are audited as `mode_changed` with the source and user; unlock requests, unlocks and locks are audited too.
 
 ---
 
@@ -817,7 +857,7 @@ Turn any target into an explicit, frozen list of entity IDs, check policy on tha
 
 1. Call HA's target extraction helper (the same logic behind the `extract_from_target` WebSocket command) **without** group expansion, yielding referenced entities from device, area, floor and label targets, including sub-devices. Like HA, this skips configuration and diagnostic entities.
 2. Recursively expand helper groups (light, switch, fan groups and old-style `group.*`: any entity with an `entity_id` attribute list), max depth 3, cycle-safe. A fourth level leaves the target unresolved and the call is denied (B8). Q7: HA 2026.12's `expand_group` does expand helper groups, but with no depth limit, so MCP Guard expands them itself. Groups are never called; their members are. Groups in the action's domains (or named explicitly) are evaluated by policy alongside their members, so `AI never` on a group protects it.
-3. Drop entities that are disabled or hidden by HA's registry. Explicitly named entities that are missing, disabled or hidden are counted, not named.
+3. Drop entities that are disabled or hidden by HA's registry. Explicitly named entities that are missing, disabled or hidden are counted, not named. For `control`, any such entity denies the whole call with the same answer as a policy denial (audit rule `unresolved`), so an agent cannot tell a missing entity from a hidden one by pairing it with an allowed one (B30, P5).
 
 ### 11.4 Freezing
 
@@ -1026,7 +1066,8 @@ Replacement by tag is the main mechanism; `clear_notification` is sent 10 s late
 | Approval scope | Single-use, bound to `call_hash`; no "remember" |
 | Concurrent proposals per connection | ≤ 3 |
 | Batch | Up to 5 actions in one proposal, each listed in the panel; all-or-nothing approval |
-| Quiet hours | `ask` becomes `deny` with the `quiet_hours` text; nothing is sent |
+| Quiet mode | `ask` becomes `deny` with the `quiet` text; nothing is sent (§10.8) |
+| Unlock prompts | Kind `unlock`, title `<client name> wants to use Home Assistant`, actions "Unlock {N}h" / "Not now"; same nonce, approver and replay checks; expiry as above. Approve unlocks that connection; reject or expiry starts a 30-minute cooldown |
 | Unattended profiles | No ask tier |
 | Fatigue budget | Same `(profile, action, entity)` approved ≥ 3 times in 7 days → panel suggests moving it to `AI control`; never automatic |
 | Approval rate alert | > 10 prompts in a day → persistent notification suggesting policy review |
@@ -1067,16 +1108,19 @@ Approvers; quiet hours; expiry; entities per call; rate limits; profile mapping 
 | `sensor.mcpguard_pending` | sensor | Count of open proposals and connection requests |
 | `sensor.mcpguard_last_decision` | sensor | Last decision; attributes: proposal ID, client, decision, time |
 | `sensor.mcpguard_calls_today` | sensor | Tool calls today; attributes by decision |
+| `select.mcpguard_mode` | select | Access mode: `open`, `locked`, `quiet` (§10.8); restores state; Locked on a new install; Open needs an admin or automation |
 
-All are labelled `AI never` automatically. They belong to one "MCP Guard" service device (so names read "MCP Guard Enabled"); entity IDs are fixed as listed.
+All are labelled `AI never` automatically and are not exposed to voice assistants (I10). They belong to one "MCP Guard" service device (so names read "MCP Guard Enabled"); entity IDs are fixed as listed.
 
 ### 14.4 WebSocket commands (all `require_admin`)
 
 | Type | Payload | Returns |
 |---|---|---|
-| `mcpguard/status` | `{}` | `{connector_url, kill_switch (current entity ID), enabled, policy_valid, issues}` for the panel header |
+| `mcpguard/status` | `{}` | `{connector_url, kill_switch (current entity ID), enabled, policy_valid, issues, mode, mode_entity, quiet_hours, unlock_hours}` for the panel header |
 | `mcpguard/profiles/list` | `{}` | `{profiles: [{name, ask_tier, tools}], clients: [{client_id, name, profile}]}` |
-| `mcpguard/connections/list` | `{}` | active connections (no tokens) |
+| `mcpguard/connections/list` | `{}` | active connections (no tokens), each with `locked` and `unlocked_until` |
+| `mcpguard/connections/unlock` | `{connection_id, hours?}` | `{unlocked_until}`; without `hours` an open unlock prompt is approved, otherwise `unlock_hours` is used. Refused in Quiet; audited |
+| `mcpguard/connections/lock` | `{connection_id?}` | `{locked: count}`; without an ID, locks all; audited |
 | `mcpguard/connections/revoke` | `{connection_id}` | `{}` |
 | `mcpguard/connections/set_profile` | `{connection_id, profile}` | connection |
 | `mcpguard/connections/requests/list` | `{}` | pending connection requests |
@@ -1085,8 +1129,8 @@ All are labelled `AI never` automatically. They belong to one "MCP Guard" servic
 | `mcpguard/audit/query` | `{since?, until?, client?, decision?, tool?, entity_id?, area_id?, floor_id?, integration?, limit≤500}` | records newest first, plus `facets` (clients, tools, and the areas, floors and integrations of logged entities) for filter menus. Place filters use where entities are now, not where they were |
 | `mcpguard/policy/get` | `{}` | the stored policy (`profiles`, `limits`, `approvals`) as data and YAML, whether it is valid, label role → ID map, tools (with availability), profile `usage` (`[{kind: static\|connection\|client, name}]`), per-profile `impact` (read/allow/ask counts) and rule `choices` (labels, areas, floors, integrations, domains, with entity counts) |
 | `mcpguard/policy/save` | `{policy \| yaml, validate_only?}` | `{valid: false, errors}` or `{valid, policy, yaml, impact, saved?}`. YAML is safe-loaded (no tags, 256 KB cap, ≤32 aliases, errors with line/column); unknown top-level keys are refused; a profile still used by a connection cannot be removed, and a profile used by a static token cannot gain an ask tier. Saving audits `policy_changed` and reloads the entry, which clears in-memory connection requests and the CIMD cache (§16); the panel warns before saving |
-| `mcpguard/policy/entities` | `{profile, policy?}` | columnar rows `[entity_id, name, area, integration, read, read_rule, control, control_rule, ai]` for every usable entity, evaluated against the given draft or the stored policy, plus `hidden` counts, area/floor/integration names |
-| `mcpguard/labels/apply` | `{entity_ids ≤ 2000, role \| null}` | sets exactly one AI role label (`ai_read`, `ai_control`, `ai_ask`, `ai_never`) or clears them, keeping other labels; skips MCP Guard's own entities and entities without a registry entry; audited as `labels_changed` |
+| `mcpguard/policy/entities` | `{profile, policy?}` | columnar rows `[entity_id, name, area, integration, read, read_rule, control, control_rule, ai, anytime]` for every usable entity, evaluated against the given draft or the stored policy, plus `hidden` counts, area/floor/integration names |
+| `mcpguard/labels/apply` | `{entity_ids ≤ 2000, role? \| null, anytime?: bool}` | sets exactly one AI role label (`ai_read`, `ai_control`, `ai_ask`, `ai_never`) or clears them, and/or adds or removes `AI anytime` (at least one of the two), keeping other labels; skips MCP Guard's own entities and entities without a registry entry; audited as `labels_changed` |
 | `mcpguard/subscribe` | `{}` | live change events for the panel (audit, prompt, connection, decision) and `reload` on integration unload/reload |
 | `mcpguard/proposals/list` | `{state?}` | proposals (M4) |
 | `mcpguard/proposals/decide` | `{id, decision: approve\|reject}` | proposal (M4) |
@@ -1095,7 +1139,7 @@ All are labelled `AI never` automatically. They belong to one "MCP Guard" servic
 
 - Registered with `panel_custom`, `require_admin: true`, sidebar title "MCP Guard", icon `mdi:shield-key`; the static bundle is served at `/api/mcpguard/panel/mcpguard-panel.js`.
 - Built from Lit/TypeScript sources (the panel element plus an access-editor element shared by Profiles, Entities and Config so a draft survives tab changes) bundled to `custom_components/mcpguard/panel/mcpguard-panel.js`; no external network requests. Uses native Home Assistant components (`ha-card`, `ha-button`, `ha-alert`, `ha-dialog`, `ha-select`, `ha-input`, `ha-switch`, `ha-checkbox`, `ha-filter-chip`, `ha-settings-row`, `ha-data-table`, `ha-code-editor`, `ha-spinner`, `ha-icon`) and theme CSS variables so it matches the active HA theme. Built for large homes: the entity table is virtualised, pickers search and cap their lists, and counts come from the server.
-- Routes: `/mcpguard`, `/mcpguard/proposal/<id>`, `/mcpguard/connections`, `/mcpguard/activity`, `/mcpguard/profiles`, `/mcpguard/entities`, `/mcpguard/config` (the old `/mcpguard/permissions` opens Profiles). Every view shows a status strip: agent access on with a one-tap **Turn off**, or a warning with **Turn on** when the kill switch is off, plus invalid-policy and open-repairs alerts. Panel v1 covers Connections (a "Connect a client" card with the connector URL and Claude Code command, pending connection requests, active connections, profile changes, revoke, static tokens), Activity (audit log with decision filter, labelled record details and JSON export) and the access editor (Profiles, Entities, Config); proposal views arrive with M4.
+- Routes: `/mcpguard`, `/mcpguard/proposal/<id>`, `/mcpguard/connections`, `/mcpguard/activity`, `/mcpguard/profiles`, `/mcpguard/entities`, `/mcpguard/config` (the old `/mcpguard/permissions` opens Profiles). Every view shows a mode strip: Quiet · Locked · Open (setting `select.mcpguard_mode`) and Off (the kill switch), a line explaining the current mode and quiet hours with a link to scenes and automations, plus invalid-policy and open-repairs alerts. Connections show a Locked or "Unlocked · 1h 32m" chip with Unlock/Lock and "Lock all"; Activity marks records made while locked and offers **Allow anytime** for the entities the lock blocked; Entities has an Anytime column, filter and bulk action; Profiles has "Unlock for (hours)". Panel v1 covers Connections (a "Connect a client" card with the connector URL and Claude Code command, pending connection requests, active connections, profile changes, revoke, static tokens), Activity (audit log with decision filter, labelled record details and JSON export) and the access editor (Profiles, Entities, Config); proposal views arrive with M4.
 
 ### 14.6 Events fired
 
@@ -1396,6 +1440,14 @@ mcpguard-ha/
 | B27 | 20 requests with bad, missing and stale tokens | all `401`; no HA IP ban, no `ip_bans.yaml` entry, no login-failure notification |
 | B28 | `clientInfo.name` set to another client's name | no effect on profile or identity (client ID only) |
 | B29 | Loopback redirect with a different host or path from the metadata | rejected |
+| B30 | `control` naming an allowed entity plus one that is missing, disabled, or hidden from the profile | whole call denied, the same answer in every case (P5): no existence oracle |
+| B31 | Locked connection lists entities and reads one it could see when unlocked | sees only `AI anytime` entities; a lock-hidden entity answers exactly like a missing one |
+| B32 | `AI anytime` on an `AI never`, always-denied or read-only entity | still denied; anytime never widens policy |
+| B33 | Unlock connection A | connection B stays locked |
+| B34 | Agent call and new connection request in Quiet mode | denied; no notification of any kind |
+| B35 | 20 lock-blocked calls in a row | one unlock prompt (open prompt, then cooldown) |
+| B36 | Unlock tap from a non-approver, or a replayed unlock tap | ignored; connection stays locked |
+| B37 | Change the mode or unlock through any tool, including `control` on `select.mcpguard_mode` | impossible; mode unchanged |
 
 ### 20.4 Approval tests
 

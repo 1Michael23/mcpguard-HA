@@ -37,6 +37,7 @@ from ..const import (
     COOKIE_PATH,
     DOMAIN,
     MAX_OPEN_REQUESTS,
+    MODE_QUIET,
     PRM_FALLBACK,
     PRM_WELL_KNOWN,
     REQUEST_TTL,
@@ -360,6 +361,11 @@ class AuthorizeView(_GetOAuthView):
         if rt.policy is None:
             return fail(
                 "temporarily_unavailable", "MCP Guard's policy is invalid; fix it in Home Assistant first.", 503
+            )
+        if rt.mode == MODE_QUIET:
+            # §10.8: Quiet sends nothing to phones, consent prompts included (B34).
+            return fail(
+                "temporarily_unavailable", "MCP Guard is in quiet mode; connect again when the owner is available.", 503
             )
 
         doc = await fetch_cimd(rt, client_id)

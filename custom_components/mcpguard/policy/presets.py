@@ -11,6 +11,7 @@ from ..const import (
     ALWAYS_DENIED_DOMAINS,
     DENIED_COVER_CLASSES,
     DOMAIN,
+    LABEL_ANYTIME,
     LABEL_ASK,
     LABEL_CONTROL,
     LABEL_NAMES,
@@ -47,16 +48,20 @@ CONTROL_DOMAINS = frozenset({"light", "fan", "climate"})
 ASK_SWITCH_CLASSES = frozenset({"outlet"})
 
 
-async def ensure_labels(hass: HomeAssistant) -> dict[str, str]:
-    """Create the five labels if missing. Returns role → label_id."""
+LABEL_ICONS = {LABEL_NEVER: "mdi:shield-key", LABEL_ANYTIME: "mdi:clock-check-outline"}
+
+
+def ensure_label(hass: HomeAssistant, role: str) -> str:
+    """The label for one role, created if missing. Returns its label_id."""
     reg = lr.async_get(hass)
-    out: dict[str, str] = {}
-    for role, name in LABEL_NAMES.items():
-        label = reg.async_get_label_by_name(name)
-        if label is None:
-            label = reg.async_create(name, icon="mdi:shield-key" if role == LABEL_NEVER else "mdi:robot")
-        out[role] = label.label_id
-    return out
+    name = LABEL_NAMES[role]
+    label = reg.async_get_label_by_name(name) or reg.async_create(name, icon=LABEL_ICONS.get(role, "mdi:robot"))
+    return label.label_id
+
+
+async def ensure_labels(hass: HomeAssistant) -> dict[str, str]:
+    """Create MCP Guard's labels if missing. Returns role → label_id. Presets never assign AI anytime."""
+    return {role: ensure_label(hass, role) for role in LABEL_NAMES}
 
 
 def _assignable(entry: er.RegistryEntry) -> bool:

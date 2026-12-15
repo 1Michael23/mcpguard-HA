@@ -90,8 +90,8 @@ async def test_denials(hass: HomeAssistant, client: Any, token: str, services: l
     read_only = await control(client, token, "turn_on", {"entity_id": ["sensor.temp"]}, key="read-only")
     assert read_only["structuredContent"]["status"] == "denied"
     unknown = await control(client, token, "turn_on", {"entity_id": ["light.nope"]}, key="unknown-id")
-    assert unknown["structuredContent"]["status"] == "denied"  # empty set (I6)
-    assert _last(hass).rule == "empty"
+    assert unknown["structuredContent"] == read_only["structuredContent"]  # same answer as a denial (B30)
+    assert _last(hass).rule == "unresolved"
     malformed = await control(client, token, "turn_on", {"area_id": ["all"]}, key="malformed")
     assert malformed["isError"] is True
     assert services == []
@@ -176,6 +176,26 @@ async def test_service_error_is_reported(hass: HomeAssistant, client: Any, token
     assert got["structuredContent"]["status"] == "error"
     assert got["structuredContent"]["message"] == "device offline"
     assert _last(hass).outcome == "service_error"
+
+
+async def test_unexpected_service_failure_records_what_ran(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    async def broken(call: ServiceCall) -> None:
+        raise RuntimeError("integration bug")
+
+    hass.services.async_register("light", "turn_on", broken)  # fan runs first, then light fails
+    got = await control(client, token, "turn_on", {"entity_id": ["fan.ceiling", "light.desk"]})
+    assert got["isError"] is True
+    assert got["structuredContent"]["status"] == "error"
+    assert got["structuredContent"]["entities"] == ["fan.ceiling"]
+    assert "integration bug" not in got["structuredContent"]["message"]  # internals stay in the log
+    rec = _last(hass)
+    assert (rec.decision, rec.outcome) == ("allow", "service_error")
+    # The key is remembered: a retry replays the error and never runs the fan twice.
+    again = await control(client, token, "turn_on", {"entity_id": ["fan.ceiling", "light.desk"]})
+    assert again["structuredContent"] == got["structuredContent"]
+    assert [c.domain for c in services] == ["fan"]
 
 
 async def test_log_agent_has_no_control(

@@ -8,12 +8,11 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_OFF
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er, label_registry as lr
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import DOMAIN, LABEL_NAMES, LABEL_NEVER
-from .entity import service_device_info
+from .const import DOMAIN
+from .entity import protect_own_entity, service_device_info
 from .runtime import Runtime
 
 
@@ -42,11 +41,7 @@ class EnabledSwitch(SwitchEntity, RestoreEntity):
         if last is not None:
             self._rt.set_enabled(last.state != STATE_OFF)
         self.async_on_remove(self._listen())
-        # §14.3: MCP Guard's own entities carry AI never (policy also denies them by platform).
-        label = lr.async_get(self.hass).async_get_label_by_name(LABEL_NAMES[LABEL_NEVER])
-        reg = er.async_get(self.hass)
-        if label and (entry := reg.async_get(self.entity_id)) and label.label_id not in entry.labels:
-            reg.async_update_entity(self.entity_id, labels={*entry.labels, label.label_id})
+        protect_own_entity(self.hass, self.entity_id)
 
     def _listen(self) -> Any:
         def changed() -> None:

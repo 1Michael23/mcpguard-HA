@@ -5,6 +5,29 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased] — 0.1.0 (M1 Connect and read)
 
+### Added (access modes)
+
+- `select.mcpguard_mode`: **Open**, **Locked** (default for new installs) or **Quiet**. It works
+  in scenes and automations; choosing Open needs an admin or an automation.
+- While locked, a connection reaches only entities labelled the new **AI anytime** label (created
+  automatically). A blocked call sends one phone prompt, "Unlock 2h / Not now", for that
+  connection, with a 30-minute cooldown; static tokens never prompt. Unlock length is set by
+  `approvals.unlock_hours` (1–24).
+- Quiet mode sends no prompts and refuses new connections. Quiet hours now switch the mode to
+  Quiet and back to Locked instead of being checked on each call.
+- `whoami` reports `access` (`mode`, `locked`, `unlocked_until`) in place of `quiet_hours_now`.
+- Panel: mode strip, Locked/Unlocked chips with Unlock, Lock and Lock all, an Anytime column,
+  filter and bulk action, "Allow anytime" on blocked Activity records, and "Unlock for (hours)".
+- Admin WebSocket commands `connections/unlock` and `connections/lock`; `labels/apply` takes
+  `anytime`.
+
+### Fixed (review)
+
+- MCP Guard's own entities (kill switch, mode, sensors) are no longer exposed to Assist, Alexa
+  or Google Assistant.
+- Opening Profiles, Entities or Config directly by URL (or refreshing there) no longer leaves the
+  editor loading forever.
+
 ### Added (places and analysis)
 
 - Rules by integration as well as area and floor.
@@ -60,6 +83,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed (pre-release review)
 
+- `control` no longer reveals whether a hidden entity exists: naming an allowed entity together with
+  a missing, disabled or hidden one now denies the whole call with the same answer as a policy
+  denial (bypass case B30). Before, a missing entity was silently dropped and the rest ran.
+- A `control` call whose service fails with an unexpected error now records which domains already
+  ran (`service_error`, with `entities`) and remembers the idempotency key, so a retry cannot run
+  them twice; a call that times out and fails later is logged instead of lost.
+- `get_history` bounds every database read by `max_points` (row limits and clamped ranges, then
+  `next_start`), so a long explicit range or a busy sensor no longer loads every row into memory.
 - The Profiles, Entities and Config editor is hidden while Connections or Activity is open; its
   `:host { display: block }` style had overridden the `hidden` attribute.
 - Unsaved YAML edits are no longer silently replaced by a builder save, and copying a profile no

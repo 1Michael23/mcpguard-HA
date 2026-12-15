@@ -18,6 +18,7 @@ from ..const import (
     CONF_LIMITS,
     CONF_PROFILES,
     DEFAULT_EXPIRY,
+    LABEL_ANYTIME,
     LABEL_ASK,
     LABEL_CONTROL,
     LABEL_NEVER,
@@ -117,6 +118,7 @@ OPTIONS = vol.Schema(
                     None, {vol.Required("start"): _hhmm, vol.Required("end"): _hhmm}
                 ),
                 vol.Optional("batch_max_actions", default=5): vol.All(int, vol.Range(1, 5)),
+                vol.Optional("unlock_hours", default=2): vol.All(int, vol.Range(1, 24)),
             }
         ),
     },
@@ -198,7 +200,10 @@ def parse_policy(options: dict[str, Any]) -> Policy:
             expiry_seconds=appr["expiry_seconds"],
             quiet_hours=QuietHours(time.fromisoformat(qh["start"]), time.fromisoformat(qh["end"])) if qh else None,
             batch_max_actions=appr["batch_max_actions"],
+            unlock_hours=appr["unlock_hours"],
         ),
+        # A missing AI anytime label only means nothing is reachable while locked (§10.8).
+        anytime_labels=frozenset({a} if (a := opts[CONF_LABELS].get(LABEL_ANYTIME)) else ()),
     )
 
 
@@ -229,5 +234,10 @@ def default_policy_options(labels: dict[str, str]) -> dict[str, Any]:
             },
         },
         CONF_LIMITS: {"entities_per_call": 10, "control_calls_per_hour": 30, "read_calls_per_minute": 60},
-        CONF_APPROVALS: {"expiry_seconds": DEFAULT_EXPIRY, "quiet_hours": None, "batch_max_actions": 5},
+        CONF_APPROVALS: {
+            "expiry_seconds": DEFAULT_EXPIRY,
+            "quiet_hours": None,
+            "batch_max_actions": 5,
+            "unlock_hours": 2,
+        },
     }

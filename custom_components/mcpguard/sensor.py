@@ -9,15 +9,14 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er, label_registry as lr
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import dt as dt_util
 
 from .audit import AuditRecord
-from .const import DOMAIN, LABEL_NAMES, LABEL_NEVER
-from .entity import service_device_info
+from .const import DOMAIN
+from .entity import protect_own_entity, service_device_info
 from .runtime import Runtime
 
 DECISION_ATTRIBUTES = ("proposal_id", "client", "decision", "time")
@@ -86,15 +85,7 @@ class _McpGuardSensor(SensorEntity, RestoreEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        self._apply_never_label()
-
-    def _apply_never_label(self) -> None:
-        label = lr.async_get(self.hass).async_get_label_by_name(LABEL_NAMES[LABEL_NEVER])
-        registry = er.async_get(self.hass)
-        if label is None or (registry_entry := registry.async_get(self.entity_id)) is None:
-            return
-        if label.label_id not in registry_entry.labels:
-            registry.async_update_entity(self.entity_id, labels={*registry_entry.labels, label.label_id})
+        protect_own_entity(self.hass, self.entity_id)
 
 
 class PendingSensor(_McpGuardSensor):

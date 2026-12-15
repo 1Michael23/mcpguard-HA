@@ -78,13 +78,23 @@ LABEL_CONTROL: Final = "ai_control"
 LABEL_ASK: Final = "ai_ask"
 LABEL_NEVER: Final = "ai_never"
 LABEL_PROTECTED: Final = "ai_protected"
+LABEL_ANYTIME: Final = "ai_anytime"  # §10.8: reachable while a connection is locked; never widens policy
 LABEL_NAMES: Final[dict[str, str]] = {
     LABEL_READ: "AI read",
     LABEL_CONTROL: "AI control",
     LABEL_ASK: "AI ask",
     LABEL_NEVER: "AI never",
     LABEL_PROTECTED: "AI protected",
+    LABEL_ANYTIME: "AI anytime",
 }
+
+# ---- Access modes (§10.8) -------------------------------------------------------
+
+MODE_OPEN: Final = "open"
+MODE_LOCKED: Final = "locked"  # default: connections need an unlock tap; until then only AI anytime
+MODE_QUIET: Final = "quiet"  # every connection locked, nothing is sent to phones
+MODES: Final = (MODE_OPEN, MODE_LOCKED, MODE_QUIET)
+UNLOCK_COOLDOWN: Final = 1800  # s without a new unlock prompt after "Not now" or expiry
 
 # ---- Policy (§10.4) -------------------------------------------------------------
 
@@ -138,7 +148,13 @@ TEXT: Final[dict[str, str]] = {
     "pending": (
         "Waiting for approval on the owner's phone. Ask the user to check their phone, then call get_proposal."
     ),
-    "quiet_hours": "Approvals are paused during quiet hours, so this was not sent. Try again later.",
+    "quiet": (
+        "The owner is unavailable (quiet mode); only some entities can be used now. Tell the user; do not retry."
+    ),
+    "locked": (
+        "MCP Guard is locked for this client, so only some entities can be used. The owner can unlock it from "
+        "their phone or in Home Assistant; tell the user and try again after they do."
+    ),
     "disabled": "MCP Guard is switched off by the owner.",
     "rate_limited": "Too many requests. Wait before trying again.",
     # Until proposals exist (M4), an action that needs approval is refused, never run.

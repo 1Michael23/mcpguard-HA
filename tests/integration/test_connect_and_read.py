@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import area_registry as ar, entity_registry as er, issue_registry as ir
 
 from custom_components.mcpguard.const import (
@@ -617,8 +617,8 @@ async def test_history_positive_path(
     eid = "light.office_lamp"
     raw = {
         eid: [
-            {"state": "on", "last_changed": (now - timedelta(minutes=30)).isoformat()},
-            {"s": "22.5", "lu": (now - timedelta(minutes=10)).timestamp()},
+            State(eid, "on", last_changed=now - timedelta(minutes=30), last_updated=now - timedelta(minutes=30)),
+            State(eid, "22.5", last_changed=now - timedelta(minutes=10), last_updated=now - timedelta(minutes=10)),
         ]
     }
     captured: dict[str, Any] = {}
@@ -634,7 +634,7 @@ async def test_history_positive_path(
 
     monkeypatch.setattr(hass.config, "components", set(hass.config.components) | {"recorder"})
     monkeypatch.setattr("homeassistant.components.recorder.get_instance", lambda _hass: FakeRecorder())
-    monkeypatch.setattr("homeassistant.components.recorder.history.get_significant_states", fake_history)
+    monkeypatch.setattr("homeassistant.components.recorder.history.state_changes_during_period", fake_history)
     result = await call(client, token, "get_history", {"entity_id": "LIGHT.Office_Lamp", "hours": 1})
     got = result["structuredContent"]
     assert got["not_visible"] == 0 and got["truncated"] is False
@@ -656,7 +656,8 @@ async def test_history_positive_path(
     assert as_csv["structuredContent"]["series"][0]["row_count"] == 2
     assert "rows" not in as_csv["structuredContent"]["series"][0]
     assert captured["kwargs"]["no_attributes"] is True
-    assert captured["args"][3] == [eid]
+    assert captured["args"][3] == eid
+    assert captured["kwargs"]["limit"] == 1001  # bounded by max_points, not by the span
     rt = hass.data[DOMAIN]
     rec = [r for r in rt.audit.records if r.event == "tool_call"][-1]
     assert rec.resolved_entities == [eid]

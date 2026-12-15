@@ -18,7 +18,7 @@ import hashlib
 import logging
 import secrets
 import time
-from typing import Any
+from typing import Any, TypedDict
 
 from homeassistant.components import persistent_notification
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
@@ -50,6 +50,14 @@ class Approver:
     os_name: str | None
 
 
+class PromptTexts(TypedDict, total=False):
+    approve_title: str
+    reject_title: str
+    approved_text: str
+    rejected_text: str
+    cancelled_text: str
+
+
 @dataclass
 class Prompt:
     id: str
@@ -66,6 +74,11 @@ class Prompt:
     decided_via: str | None = None  # "phone" | "panel"
     decided_device: str | None = None
     on_decided: Callable[[Prompt], None] | None = None
+    approve_title: str = "Approve"
+    reject_title: str = "Reject"
+    approved_text: str | None = None  # replaces "Approved, done" on the phone
+    rejected_text: str = "Rejected"
+    cancelled_text: str = "Cancelled by Claude"
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     _timers: list[CALLBACK_TYPE] = field(default_factory=list)
 
@@ -207,7 +220,9 @@ class Broker:
         ttl: float,
         details_uri: str = "/mcpguard",
         on_decided: Callable[[Prompt], None] | None = None,
+        texts: PromptTexts | None = None,
     ) -> Prompt:
+        """Send a prompt. `texts` overrides the button titles and the replacement texts."""
         if self._stopped:
             raise RuntimeError("the approval broker is stopped")
         nonce = base64.b32encode(secrets.token_bytes(16)).decode().rstrip("=")
@@ -220,6 +235,7 @@ class Broker:
             details_uri=details_uri,
             expires_at=time.monotonic() + ttl,
             on_decided=on_decided,
+            **(texts or {}),
         )
         self.prompts[prompt.id] = prompt
         self._by_nonce[prompt.nonce_hash] = prompt.id
@@ -232,7 +248,7 @@ class Broker:
     def _payload(self, prompt: Prompt, nonce: str) -> dict[str, Any]:
         """§13.5. Connection requests use MCPGUARD_CONNECT_*; others MCPGUARD_*."""
         verb = "CONNECT_" if prompt.kind == "connect" else ""
-        approve: dict[str, Any] = {"action": f"{ACTION_PREFIX}{verb}APPROVE_{nonce}", "title": "Approve"}
+        approve: dict[str, Any] = {"action": f"{ACTION_PREFIX}{verb}APPROVE_{nonce}", "title": prompt.approve_title}
         if self.auth_required:
             approve["authenticationRequired"] = True
         return {
@@ -247,7 +263,11 @@ class Broker:
                 "channel": "MCP Guard approvals",
                 "actions": [
                     approve,
-                    {"action": f"{ACTION_PREFIX}{verb}REJECT_{nonce}", "title": "Reject", "destructive": True},
+                    {
+                        "action": f"{ACTION_PREFIX}{verb}REJECT_{nonce}",
+                        "title": prompt.reject_title,
+                        "destructive": True,
+                    },
                     {"action": "URI", "title": "Details", "uri": prompt.details_uri},
                 ],
             },
@@ -290,16 +310,18 @@ class Broker:
             except Exception:
                 _LOGGER.exception("Decision handler failed for %s", prompt.id)
         self._changed(prompt)
-        if state == APPROVED:
+        if state == APPROVED and prompt.approved_text:
+            text = prompt.approved_text
+        elif state == APPROVED:
             text = f"Approved on {device}, done" if device else "Approved, done"
         elif state == REJECTED:
-            text = "Rejected"
+            text = prompt.rejected_text
         elif state == EXPIRED:
             text = "Expired, nothing done"
         elif state == VOID:
             text = "Changed before running, nothing done"
         else:
-            text = "Cancelled by Claude"
+            text = prompt.cancelled_text
         self.hass.async_create_task(self._replace(prompt, text), eager_start=False)
 
     @callback

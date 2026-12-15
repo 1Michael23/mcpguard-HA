@@ -116,6 +116,11 @@ async def guard(hass: HomeAssistant, phone: Phone) -> MockConfigEntry:
     with patch("homeassistant.components.mobile_app.async_setup_entry", return_value=None):
         assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
+    # New installs start Locked (§10.8). Most tests exercise policy, so they start Open;
+    # tests of the lock set the mode themselves.
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": "select.mcpguard_mode", "option": "open"}, blocking=True
+    )
     return entry
 
 

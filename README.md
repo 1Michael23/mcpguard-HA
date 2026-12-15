@@ -21,8 +21,59 @@ Assistant, so its MCP endpoint is reachable at your Nabu Casa remote URL with no
   entities stay denied whatever the profile says.
 - **New clients need your phone.** Connecting shows a two-word code in the browser and the same
   code on your approver phones; nothing connects until you tap Approve.
+- **Locked unless you say otherwise.** Agents start locked: they reach only entities labelled
+  `AI anytime`, and an agent that needs more sends one prompt to your phone to unlock that client
+  for 2 hours. In Quiet mode nothing prompts at all.
 - **Everything is audited, and one switch stops it all.** Every call is logged before it runs,
   and turning off `switch.mcpguard_enabled` denies every agent call.
+
+## Modes and routines
+
+`select.mcpguard_mode` is an ordinary Home Assistant select with three options:
+
+| Mode | What agents can do | Your phone |
+|---|---|---|
+| **Open** | Everything their profile allows | Only for actions that need approval |
+| **Locked** (default) | Only `AI anytime` entities, until you unlock that client | One "Unlock 2h / Not now" prompt when the lock got in the way, at most every 30 minutes |
+| **Quiet** | Only `AI anytime` entities | Silent |
+
+Use it anywhere Home Assistant can set a select. The built-in quiet hours (Profiles → Limits
+and approvals) switch to Quiet and back to Locked; for anything smarter, use a scene or
+automation:
+
+```yaml
+# A Goodnight scene: include MCP Guard alongside your lights.
+scene:
+  - name: Goodnight
+    entities:
+      light.living_room: "off"
+      select.mcpguard_mode: quiet
+```
+
+```yaml
+# Follow your phone's Focus (iOS) or Do Not Disturb sensor. Replace the sensor with your own.
+automation:
+  - alias: MCP Guard follows my Focus
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.my_phone_focus
+    actions:
+      - action: select.select_option
+        target:
+          entity_id: select.mcpguard_mode
+        data:
+          option: "{{ 'quiet' if trigger.to_state.state == 'on' else 'locked' }}"
+```
+
+Only an admin (or an automation) can choose **Open**; anyone may make it stricter. No agent can
+change the mode or unlock itself.
+
+**Routines that run on their own** (a pump check at 4:45 am, say): label just the entities the
+routine needs `AI anytime` and give it its own static token. It can then read, and if its profile
+allows, switch those entities in any mode, sees nothing else even when it lists everything, and
+never prompts you. Calls the lock blocked show a **Locked** badge in Activity with a one-click
+**Allow anytime**. A `claude.ai` routine shares its connection with your chats, so a separate
+static token keeps the two apart.
 
 ## Install (manual, for now)
 

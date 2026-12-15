@@ -26,6 +26,7 @@ from .const import (
     CONF_LIMITS,
     CONF_PROFILES,
     DOMAIN,
+    LABEL_ANYTIME,
     LABEL_ASK,
     LABEL_CONTROL,
     LABEL_NEVER,
@@ -318,6 +319,7 @@ def ws_policy_entities(hass: HomeAssistant, connection: websocket_api.ActiveConn
         return
     fb = FactsBuilder(hass)
     roles = {label_id: role for role, label_id in rt.entry.options.get(CONF_LABELS, {}).items()}
+    anytime = rt.entry.options.get(CONF_LABELS, {}).get(LABEL_ANYTIME)
     rows: list[list[Any]] = []
     hidden: dict[str, int] = {}
     areas: dict[str, list[str | None]] = {}
@@ -349,7 +351,8 @@ def ws_policy_entities(hass: HomeAssistant, connection: websocket_api.ActiveConn
                 read_rule if read is not Tier.DENY else reason,
                 control.label,
                 control_rule,
-                sorted(roles[label] for label in f.labels if label in roles),
+                sorted(roles[label] for label in f.labels if label in roles and roles[label] != LABEL_ANYTIME),
+                anytime is not None and anytime in f.labels,
             ]
         )
     rows.sort(key=lambda r: r[0])
@@ -367,6 +370,7 @@ def ws_policy_entities(hass: HomeAssistant, connection: websocket_api.ActiveConn
                 "control",
                 "control_rule",
                 "ai",
+                "anytime",
             ],
             "rows": rows,
             "hidden": hidden,
@@ -382,24 +386,34 @@ def ws_policy_entities(hass: HomeAssistant, connection: websocket_api.ActiveConn
     {
         vol.Required("type"): f"{DOMAIN}/labels/apply",
         vol.Required("entity_ids"): vol.All([vol.All(str, vol.Length(max=255))], vol.Length(min=1, max=MAX_BULK)),
-        vol.Required("role"): vol.Any(None, vol.In(LABEL_ROLES)),
+        vol.Optional("role"): vol.Any(None, vol.In(LABEL_ROLES)),
+        vol.Optional("anytime"): bool,
     }
 )
 @websocket_api.async_response
 async def ws_labels_apply(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Give entities exactly one AI role label (or none), keeping every other label they have.
+    """Set entities' AI role (exactly one, or none) and/or their AI anytime label, keeping other labels.
 
-    This edits HA's entity registry directly, like the Entities page would. Entities without a
-    registry entry cannot carry labels and are reported as skipped.
+    `role` (when given) replaces the AI role label; `anytime` (when given) adds or removes AI anytime,
+    which is orthogonal to the role (§10.8). This edits HA's entity registry directly, like the
+    Entities page would. Entities without a registry entry cannot carry labels and are skipped.
     """
     if (rt := _rt(hass, connection, msg["id"])) is None:
+        return
+    if "role" not in msg and "anytime" not in msg:
+        connection.send_error(msg["id"], "invalid_format", "give role, anytime or both")
         return
     label_ids: dict[str, str] = dict(rt.entry.options.get(CONF_LABELS, {}))
     labels = lr.async_get(hass)
     managed = {label_ids[r] for r in LABEL_ROLES if r in label_ids and labels.async_get_label(label_ids[r])}
-    target = label_ids.get(msg["role"]) if msg["role"] else None
-    if msg["role"] and (target is None or target not in managed):
+    role = msg.get("role")
+    target = label_ids.get(role) if role else None
+    if role and (target is None or target not in managed):
         connection.send_error(msg["id"], "missing_label", "the AI label for this role no longer exists")
+        return
+    anytime = label_ids.get(LABEL_ANYTIME)
+    if "anytime" in msg and (anytime is None or labels.async_get_label(anytime) is None):
+        connection.send_error(msg["id"], "missing_label", "the AI anytime label no longer exists")
         return
     reg = er.async_get(hass)
     changed, skipped = [], 0
@@ -408,7 +422,11 @@ async def ws_labels_apply(hass: HomeAssistant, connection: websocket_api.ActiveC
         if entry is None or entry.platform == DOMAIN:
             skipped += 1  # no registry entry, or one of MCP Guard's own (always AI never)
             continue
-        new = (set(entry.labels) - managed) | ({target} if target else set())
+        new = set(entry.labels)
+        if "role" in msg:
+            new = (new - managed) | ({target} if target else set())
+        if "anytime" in msg and anytime is not None:
+            new = new | {anytime} if msg["anytime"] else new - {anytime}
         if new != set(entry.labels):
             reg.async_update_entity(eid, labels=new)
             changed.append(eid)
@@ -417,6 +435,6 @@ async def ws_labels_apply(hass: HomeAssistant, connection: websocket_api.ActiveC
         "labels_changed",
         approver=sanitize_text(user.name or user.id, 64),
         resolved_entities=changed[:200],
-        detail={"role": msg["role"], "changed": len(changed), "skipped": skipped},
+        detail={"role": role, "anytime": msg.get("anytime"), "changed": len(changed), "skipped": skipped},
     )
     connection.send_result(msg["id"], {"changed": len(changed), "skipped": skipped})

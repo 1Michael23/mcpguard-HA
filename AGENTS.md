@@ -153,6 +153,12 @@ before running a real-instance test of `mcpguard`.
   the tool is not run and the call is denied with `audit_unavailable`.
 - **Kill switch.** `switch.mcpguard_enabled` off denies agent tool calls; it must
   never be reachable/editable by an AI tool.
+- **Access modes (plan §10.8).** `select.mcpguard_mode` (Open/Locked/Quiet) and per-connection
+  unlocks are changed only by people and HA (select, scenes, automations, panel, approver tap),
+  never by a tool. Open needs an admin or automation (`mode_open_admin`). The lock check sits
+  after the invariant denials and never widens policy (`AI anytime` only gets past the lock).
+  Every answer while locked carries the same notice whatever was asked; never make it depend on
+  whether an entity exists or a prompt was sent. Static tokens never prompt.
 - **Static tokens.** Static tokens must be bound to a profile with ask tier
   disabled; `tokens/create_static` and `connections/set_profile` reject ask-tier
   profiles for static connections. When adding control tools to `evaluate()`,
@@ -165,18 +171,25 @@ before running a real-instance test of `mcpguard`.
   (LICENSE, SECURITY and decisions wait on the owner); M3 code complete, real-instance
   check outstanding. Bypass cases land with the feature they attack (M3–M5).
 - `control` evaluates policy *before* checking domains and values, so a denied
-  entity never leaks its attributes through an error. Expanded groups are
-  evaluated too but never called. Services are called once per domain with
+  entity never leaks its attributes through an error. A named entity that is
+  missing, disabled or hidden denies the whole call exactly like a policy denial
+  (B30): never drop it silently, or `control` becomes an existence oracle.
+  Expanded groups are evaluated too but never called. Services are called once per domain with
   `{"entity_id": [...], <value field>}` only, as the system user
   (`CONF_SYSTEM_USER` in entry data). Asks are refused (`needs_approval`) until
   M4 proposals exist. Tests use the `services` fixture in `tests/conftest.py`,
   which records calls instead of touching devices.
-- Size budget (plan G6/R7): the integration is about 6,100 raw lines of
+- Size budget (plan G6/R7): the integration is about 6,900 raw lines of
   Python. Prefer simplifying over adding; see `STATUS.md` "Decisions needed".
 - Successful tool calls must finish their audit record with a `decision`; the panel
   filter and sensors rely on it.
 - Free-text tool arguments use `resolve.reject_templates`; entity IDs must be ASCII
   before lower-casing (B9, §11.2). Apply both to every new tool argument.
+- `access.py` holds mode/unlock logic; `select.py` the mode entity (fixed ID
+  `select.mcpguard_mode`, like the switch). Unlocks live in memory (`Runtime.unlocked`), so a
+  reload or restart re-locks. New installs start Locked, but the `guard` test fixture sets Open;
+  tests of locking set the mode explicitly. Own entities call `entity.protect_own_entity`
+  (AI never label, not exposed to voice assistants).
 - The panel renders `ha-menu-button` when `narrow`; keep it, as HA hides the
   sidebar on phones.
 - A local end-to-end run (scratch HA with `demo:` and a fake Companion phone whose

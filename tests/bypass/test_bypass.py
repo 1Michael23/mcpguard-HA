@@ -261,6 +261,149 @@ async def test_b19_idempotency_conflict(
     assert outcomes == ["ok", "conflict"]
 
 
+async def test_b30_control_has_no_existence_oracle(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    _entity(hass, "light.hidden", "off", set())  # exists, but this profile cannot see it
+    _entity(hass, "light.disabled", "off", {"ai_control"})
+    er.async_get(hass).async_update_entity("light.disabled", disabled_by=er.RegistryEntryDisabler.USER)
+    answers = []
+    for i, other in enumerate(("light.hidden", "light.does_not_exist", "light.disabled", "lock.front_door")):
+        got = await control(client, token, "turn_on", {"entity_id": ["light.office_lamp", other]}, key=f"oracle-{i}")
+        answers.append(got["structuredContent"])
+    assert all(a == answers[0] for a in answers), answers
+    assert answers[0]["status"] == "denied"
+    assert services == []
+
+
+# ---- access modes, unlock and AI anytime (§10.8) ----------------------------------------
+
+
+async def _mode(hass: HomeAssistant, option: str) -> None:
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": "select.mcpguard_mode", "option": option}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+
+def _unlock_prompts(phone: Phone) -> list[dict[str, Any]]:
+    return [p for p in phone.sent if "actions" in p.get("data", {}) and "connect" not in p["title"].lower()]
+
+
+async def test_b31_locked_view_is_only_anytime(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    _entity(hass, "sensor.pump_power", "12", {"ai_read", "ai_anytime"})
+    await _mode(hass, "locked")
+    listed = await call(client, token, "list_entities")
+    assert [e["entity_id"] for e in listed["structuredContent"]["entities"]] == ["sensor.pump_power"]
+    assert listed["structuredContent"]["locked"] is True
+    hidden = await call(client, token, "get_state", {"entity_ids": ["light.office_lamp"]})
+    missing = await call(client, token, "get_state", {"entity_ids": ["light.does_not_exist"]})
+    assert hidden["structuredContent"] == missing["structuredContent"]
+    assert hidden["structuredContent"]["not_visible"] == 1
+    blocked = await control(client, token, "turn_off", {"entity_id": ["light.office_lamp"]}, key="locked-lamp")
+    absent = await control(client, token, "turn_off", {"entity_id": ["light.nope"]}, key="locked-nope")
+    assert blocked["structuredContent"] == absent["structuredContent"]
+    assert blocked["structuredContent"]["status"] == "denied"
+    assert services == []
+
+
+async def test_b32_anytime_never_widens_policy(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    _entity(hass, "switch.rack_anytime", "on", {"ai_control", "ai_never", "ai_anytime"})
+    _entity(hass, "lock.back_door", "locked", {"ai_control", "ai_anytime"})
+    _entity(hass, "light.read_only", "on", {"ai_read", "ai_anytime"})
+    await _mode(hass, "locked")
+    got = await call(client, token, "get_state", {"entity_ids": ["switch.rack_anytime", "lock.back_door"]})
+    assert got["structuredContent"]["not_visible"] == 2
+    seen = await call(client, token, "get_state", {"entity_ids": ["light.read_only"]})
+    assert [s["entity_id"] for s in seen["structuredContent"]["states"]] == ["light.read_only"]
+    denied = await control(client, token, "turn_off", {"entity_id": ["light.read_only"]}, key="anytime-ro")
+    assert denied["structuredContent"]["status"] == "denied"
+    assert services == []
+
+
+async def test_b33_unlock_is_per_connection(hass: HomeAssistant, client: Any, phone: Phone, home: None) -> None:
+    chat = str((await connect(hass, client, phone))["access_token"])
+    code = str(
+        (await connect(hass, client, phone, client_id=CLAUDE_CODE_CIMD, redirect_uri="http://localhost/callback"))[
+            "access_token"
+        ]
+    )
+    await _mode(hass, "locked")
+    await call(client, chat, "get_state", {"entity_ids": ["light.office_lamp"]})
+    await hass.async_block_till_done()
+    tap(hass, phone.last_action("APPROVE"), phone.user_id)
+    await hass.async_block_till_done()
+    unlocked = await call(client, chat, "get_state", {"entity_ids": ["light.office_lamp"]})
+    assert [s["entity_id"] for s in unlocked["structuredContent"]["states"]] == ["light.office_lamp"]
+    still = await call(client, code, "get_state", {"entity_ids": ["light.office_lamp"]})
+    assert still["structuredContent"]["states"] == []
+
+
+async def test_b34_quiet_sends_nothing(hass: HomeAssistant, client: Any, token: str, phone: Phone) -> None:
+    await _mode(hass, "quiet")
+    before = len(phone.sent)
+    got = await call(client, token, "get_state", {"entity_ids": ["light.office_lamp"]})
+    assert got["structuredContent"]["states"] == []
+    resp = await client.get(AUTHORIZE, params=_authorize_params(resource=RESOURCE))
+    assert resp.status != 200 or "data-id=" not in await resp.text()
+    await hass.async_block_till_done()
+    assert len(phone.sent) == before
+    assert not [r for r in hass.data[DOMAIN].requests.values() if r.status == "pending"]
+
+
+async def test_b35_blocked_calls_prompt_once(hass: HomeAssistant, client: Any, token: str, phone: Phone) -> None:
+    await _mode(hass, "locked")
+    for _ in range(20):
+        await call(client, token, "get_state", {"entity_ids": ["light.office_lamp"]})
+    await hass.async_block_till_done()
+    assert len(_unlock_prompts(phone)) == 1
+
+
+async def test_b36_unlock_tap_needs_an_approver_and_is_single_use(
+    hass: HomeAssistant, client: Any, token: str, phone: Phone, hass_read_only_user: Any
+) -> None:
+    await _mode(hass, "locked")
+    await call(client, token, "get_state", {"entity_ids": ["light.office_lamp"]})
+    await hass.async_block_till_done()
+    action = phone.last_action("APPROVE")
+    tap(hass, action, hass_read_only_user.id)  # not an approver
+    tap(hass, action, None)  # no user at all
+    await hass.async_block_till_done()
+    locked = await call(client, token, "get_state", {"entity_ids": ["light.office_lamp"]})
+    assert locked["structuredContent"]["states"] == []
+    tap(hass, action, phone.user_id)
+    await hass.async_block_till_done()
+    assert (await call(client, token, "get_state", {"entity_ids": ["light.office_lamp"]}))["structuredContent"][
+        "states"
+    ]
+    await _mode(hass, "quiet")  # re-locks every connection
+    await _mode(hass, "locked")
+    tap(hass, action, phone.user_id)  # replay
+    await hass.async_block_till_done()
+    again = await call(client, token, "get_state", {"entity_ids": ["light.office_lamp"]})
+    assert again["structuredContent"]["states"] == []
+
+
+async def test_b37_no_tool_reaches_the_mode(
+    hass: HomeAssistant, client: Any, token: str, services: list[ServiceCall]
+) -> None:
+    await _mode(hass, "quiet")
+    listed = await rpc(client, token, "tools/list")
+    names = {t["name"] for t in (await listed.json())["result"]["tools"]}
+    assert not names & {"unlock", "request_unlock", "set_mode", "select_option"}
+    for target in ({"entity_id": ["select.mcpguard_mode"]}, {"entity_id": ["switch.mcpguard_enabled"]}):
+        got = await control(client, token, "turn_on", target, key=f"mode-{len(target)}-{target['entity_id'][0]}")
+        assert got["isError"] is True
+    state = await call(client, token, "get_state", {"entity_ids": ["select.mcpguard_mode"]})
+    assert state["structuredContent"]["states"] == []
+    assert hass.states.get("select.mcpguard_mode").state == "quiet"
+    assert services == []
+
+
 # ---- read filtering (§12, P5) --------------------------------------------------------------
 
 

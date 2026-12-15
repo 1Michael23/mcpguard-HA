@@ -96,6 +96,18 @@ def test_history_resolution_and_buckets() -> None:
     assert history.number("nan") is None and history.number(True) is None and history.number("1.5") == 1.5
 
 
+def test_bucket_scan_cap_pages_at_a_bucket_boundary() -> None:
+    """Finding 3: when the raw scan hits its cap, the last (maybe partial) bucket waits for the next page."""
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    points = [(start + timedelta(minutes=i), "1.0") for i in range(150)]  # 2.5 hours of changes
+    kept, resume = history.cut_partial_bucket(points, start, timedelta(hours=1), cap=150)
+    assert resume == start + timedelta(hours=2) and len(kept) == 120
+    kept, resume = history.cut_partial_bucket(points, start, timedelta(hours=1), cap=151)
+    assert resume is None and kept == points  # under the cap: everything is complete
+    kept, resume = history.cut_partial_bucket(points[:50], start, timedelta(hours=1), cap=50)
+    assert resume is None and len(kept) == 50  # one bucket larger than the cap: keep it
+
+
 def test_history_timestamps_and_coverage_warnings() -> None:
     """§9.4: raw paging keeps sub-second order; missing coverage is called out."""
     start = datetime(2026, 1, 1, tzinfo=UTC)

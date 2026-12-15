@@ -77,10 +77,25 @@
     "switch": {
       "enabled": { "name": "Enabled" }
     },
+    "select": {
+      "mode": {
+        "name": "Mode",
+        "state": {
+          "open": "Open",
+          "locked": "Locked (ask to unlock)",
+          "quiet": "Quiet (no prompts)"
+        }
+      }
+    },
     "sensor": {
       "pending": { "name": "Pending approvals" },
       "last_decision": { "name": "Last decision" },
       "calls_today": { "name": "Tool calls today" }
+    }
+  },
+  "exceptions": {
+    "mode_open_admin": {
+      "message": "Only a Home Assistant administrator (or an automation) can set MCP Guard to Open."
     }
   },
   "issues": {

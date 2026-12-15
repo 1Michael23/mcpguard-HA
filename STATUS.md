@@ -1,6 +1,6 @@
 # Status
 
-Last updated 2026-12-15. Branch `m1-connect-and-read` (no remote yet).
+Last updated 2026-12-16. Branch `m1-connect-and-read` (no remote yet).
 
 This file is the single place for **progress, the prioritised roadmap and the backlog**.
 The specification is `mcpguard-ha-plan.md`; milestone definitions live in its §21.
@@ -13,6 +13,7 @@ The specification is `mcpguard-ha-plan.md`; milestone definitions live in its §
 | M1 Connect and read | 🟢 Real-instance reads accepted for claude.ai and Claude Code (2026-12-15); restart-survival and Claude desktop checks left for the next milestone burst |
 | M2 Preview release | 🟡 In progress (everything that doesn't need a real instance) |
 | M3 Allow-tier control | 🟡 Code complete and tested locally (2026-12-15); short real-instance check outstanding |
+| M3.5 Access modes | 🟡 Code complete and tested locally (2026-12-16); real-instance check outstanding |
 | M4 Ask tier | ⬜ |
 | M5 Scripts and safety | ⬜ |
 | M6 Optional | ⬜ |
@@ -28,7 +29,7 @@ The specification is `mcpguard-ha-plan.md`; milestone definitions live in its §
 - Panel (Connections, Activity, Profiles, Entities, Config): Lit + Vite bundle, native HA components and theme, live updates.
 - Six repairs, kill switch plus three sensors on one "MCP Guard" service device, redacted diagnostics.
 - Bypass cases covered: B1–B3, B9, B14, B16, B17, B20–B25, B27–B29 (black-box, `tests/bypass/`).
-- 253 tests on HA 2026.12.2; ruff, ruff format, mypy and `mypy --strict` clean; panel `tsc` and Vite build clean.
+- 319 tests on HA 2026.12.2; ruff, ruff format, mypy and `mypy --strict` clean; panel `tsc` and Vite build clean.
 
 ### Review 2026-12-15 (local end-to-end run)
 
@@ -98,8 +99,19 @@ Remaining:
   - Size: 5,734 raw lines of Python after M3 (+416). Decision 1 is now pressing.
 - **Places and analysis (2026-12-15, owner request):** policy selectors gain `integrations` (registry platform) next to areas and floors; the Profiles tab edits each profile's read/control allow/ask/deny rules by label, area, floor or integration (`policy/save`, admin only, audited as `policy_changed`); Activity filters by area, floor and integration (where entities are now); `list_entities` filters by floor and integration; `get_history` rebuilt for analysis (up to 10 entities, up to 10 years, long-term statistics or bucketed history, columnar rows or CSV, paging via `next_start`). Plan §9.2, §9.4, §10.2, §10.3, §14.4 updated. Size now 6,123 raw lines.
 - **Panel overhaul (2026-12-15, owner request):** Permissions replaced by Profiles (graphical builder with draft, live impact and Save/Discard), Entities (virtualised per-profile table with reasons, filters and bulk AI labelling) and Config (YAML editor with Check/Save). Backend in `websocket_policy.py` (`policy/get`, `policy/save`, `policy/entities`, `labels/apply`); `policy/preview` and `policy/set_rules` removed. Policy import/export (was M5) is effectively done through the YAML view. Verified on a scratch HA with screenshots, desktop and phone width.
-  - **Open question:** control rules are evaluated independently of read, so a control rule can let an agent switch an entity it cannot see (the Entities tab shows these as "Hidden / Allow"). Consider making control require read ≠ deny.
+  - Control now requires read (decision 5).
   - Size: 6,396 raw lines of Python.
+- **Review 2026-12-16 (commits 994757f, b27c5dc):** backend reviewed; the panel TypeScript was only skimmed. Fixed:
+  - **R1 (High):** `control` was an existence oracle (P5). A named entity that did not exist was silently dropped, while a hidden one denied the call, so pairing any ID with an allowed light revealed whether it existed. Missing, disabled and hidden entities now deny the whole call with the same answer. New bypass case **B30** (plan §20.3, §11.3).
+  - **R2 (Medium):** a non-`HomeAssistantError` from a service call escaped after earlier domains had run: the audit record lost what ran and the idempotency key was forgotten, so a retry could repeat them. All errors are now recorded as `service_error` with the domains done; a late failure after a timeout is logged.
+  - **R3 (Medium):** `get_history` loaded whole ranges (an explicit `hour` resolution over years, or a busy sensor) and then cut them to `max_points`. Reads are now bounded by the budget and paged with `next_start` (plan §9.4 "Bounded queries").
+  - Open: **R4 (Low):** bucketed recorded-state history reports an unweighted mean of change samples (a value held for 59 minutes counts once) and omits buckets with no change; long-term statistics are time-weighted. Weight by time and carry the last value forward, or rename the column.
+  - Size: 6,485 raw lines of Python.
+- **M3.5 Access modes (code complete 2026-12-16, owner request after unrequested 4:45 am agent calls):** `select.mcpguard_mode` (Open / Locked default / Quiet), the `AI anytime` label, per-connection unlock prompts ("Unlock 2h / Not now", 30-minute cooldown, never for static tokens), quiet hours as mode triggers, admin-only Open, a uniform `locked` notice on every locked answer (no existence or prompt oracle), panel mode strip, connection chips and Unlock/Lock, Anytime column/filter/bulk action, Activity "Allow anytime". Plan §10.8 (new), §9.1, §9.12, §10.2, §10.5 (I7, I9, I10), §10.6, §13.8, §14.3–§14.5. B31–B37 written first, then passing; `tests/integration/test_modes.py`. Verified on a scratch HA with screenshots (desktop and phone, dark).
+  - Also fixed: MCP Guard's own entities were exposed to Assist/Alexa/Google by default; opening Profiles, Entities or Config directly by URL left the editor loading forever.
+  - Unlocks are in memory: a restart or policy save re-locks every connection (safe direction, documented).
+  - **Real-instance check (ask first, at the next burst):** after upgrading, existing installs start Locked. Create a Goodnight scene that sets Quiet; confirm a claude.ai call is denied silently in Quiet and that a daytime call in Locked prompts once and the tap unlocks.
+  - Size: 6,940 raw lines of Python (+455). Decision 1 is overdue.
 - **M4 Ask tier:** proposals, Pending tab (`/mcpguard/proposal/<id>`), quiet hours, batching, lifecycle notifications, B18, fatigue budget (R4).
 - **M5 Scripts and safety:** `run_script`, I7, B11, B12 and B26, options flow scripts allowlist, client mapping, policy import/export, external alert guidance. (Repairs and diagnostics already shipped in M1.)
 - **M6 Optional:** unchanged (plan §21).
@@ -117,6 +129,7 @@ Remaining:
 | U7 | The server instructions and `TEXT["pending"]` tell agents to call `get_proposal`, which no profile exposes in M1. Generate the instructions from the tools actually available | Low | M3 |
 | U8 ✅ | The static-token dialog mixes a hand-styled `<input>` (outlined) with a filled `ha-select`. Use HA's text field for consistency | Low | M2 |
 | U9 | The Activity list is capped at 100 records with no paging or "load more" | Low | M4 |
+| R4 | Bucketed history `mean` is not time-weighted and empty buckets are omitted (review 2026-12-16) | Low | M4 |
 | L1 ✅ | Preset labels config/diagnostic switches as `AI ask` (133 on the real instance) and the preview is too long to review (see M1 acceptance) | High | M2 |
 | L2 ✅ | Approver step lists watches without a notify service | Low | M2 |
 

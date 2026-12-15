@@ -27,7 +27,12 @@ interface ProfileConfig {
 interface PolicyDoc {
   profiles: Record<string, ProfileConfig>;
   limits?: Record<string, number>;
-  approvals?: { expiry_seconds?: number; quiet_hours?: { start: string; end: string } | null; batch_max_actions?: number };
+  approvals?: {
+    expiry_seconds?: number;
+    quiet_hours?: { start: string; end: string } | null;
+    batch_max_actions?: number;
+    unlock_hours?: number;
+  };
 }
 
 interface Impact {
@@ -93,6 +98,7 @@ interface EntityRow {
   control: string;
   control_rule: string | null;
   ai: string[];
+  anytime: boolean;
 }
 
 type SelectEvent = CustomEvent<{ value?: string | number }>;
@@ -250,7 +256,7 @@ export class McpGuardAccess extends LitElement {
     this._pickerKind = "labels";
     this._pickerSearch = "";
     this._pickerSelected = new Set();
-    this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "" };
+    this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "", anytime: "" };
     this._selected = [];
     this._bulkBusy = false;
   }
@@ -278,7 +284,15 @@ export class McpGuardAccess extends LitElement {
     }
   }
 
+  // Set once the first load has started. The panel's own first load can run before this element
+  // exists (a deep link or refresh straight onto Profiles, Entities or Config), so load ourselves.
+  private _started = false;
+
   protected override updated(changed: PropertyValues): void {
+    if (!this._started && this.hass && this._data === undefined) {
+      this._started = true;
+      void this.reload();
+    }
     if (changed.has("view")) {
       const previous = changed.get("view") as AccessView | undefined;
       if (previous === "config" && this.view !== "config" && this._yamlDirty) void this._applyYaml();
@@ -477,7 +491,7 @@ export class McpGuardAccess extends LitElement {
       const result = await this.hass.callWS<EntitiesResult>(message);
       if (seq !== this._entitiesSeq) return;
       const col = (name: string) => result.columns.indexOf(name);
-      const [iId, iName, iArea, iInt, iRead, iReadRule, iCtl, iCtlRule, iAi] = [
+      const [iId, iName, iArea, iInt, iRead, iReadRule, iCtl, iCtlRule, iAi, iAnytime] = [
         "entity_id",
         "name",
         "area",
@@ -487,6 +501,7 @@ export class McpGuardAccess extends LitElement {
         "control",
         "control_rule",
         "ai",
+        "anytime",
       ].map(col) as number[];
       const rows = result.rows.map((row): EntityRow => {
         const entityId = String(row[iId!]);
@@ -509,6 +524,7 @@ export class McpGuardAccess extends LitElement {
           control: String(row[iCtl!]),
           control_rule: (row[iCtlRule!] as string | null) ?? null,
           ai: (row[iAi!] as string[]) ?? [],
+          anytime: iAnytime! >= 0 && row[iAnytime!] === true,
         };
       });
       this._entities = { key, rows, hidden: result.hidden };
@@ -533,13 +549,15 @@ export class McpGuardAccess extends LitElement {
       if (f.access === "hidden" && row.read !== "deny") return false;
       if (f.access === "allow" && row.control !== "allow") return false;
       if (f.access === "ask" && row.control !== "ask") return false;
+      if (f.anytime === "yes" && !row.anytime) return false;
+      if (f.anytime === "no" && row.anytime) return false;
       if (f.ai === "none" && row.ai.length) return false;
       if (f.ai && f.ai !== "none" && !row.ai.includes(f.ai)) return false;
       return true;
     });
   }
 
-  private async _applyLabel(role: string | null): Promise<void> {
+  private async _applyLabel(role: string | null, anytime?: boolean): Promise<void> {
     if (!this.hass || !this._selected.length) return;
     this._bulkBusy = true;
     this._error = "";
@@ -547,11 +565,16 @@ export class McpGuardAccess extends LitElement {
       const result = await this.hass.callWS<{ changed: number; skipped: number }>({
         type: "mcpguard/labels/apply",
         entity_ids: this._selected,
-        role,
+        ...(anytime === undefined ? { role } : { anytime }),
       });
-      const what = role ? ROLE_TEXT[role] : "no AI label";
+      const what =
+        anytime === undefined
+          ? `${role ? "labelled " : "have "}${role ? ROLE_TEXT[role] : "no AI label"}`
+          : anytime
+            ? "usable while locked (AI anytime)"
+            : "no longer AI anytime";
       this._message =
-        `${result.changed} ${result.changed === 1 ? "entity" : "entities"} now ${role ? "labelled " : "have "}${what}.` +
+        `${result.changed} ${result.changed === 1 ? "entity" : "entities"} now ${what}.` +
         (result.skipped ? ` ${result.skipped} skipped (no registry entry).` : "") +
         " Labels apply to every profile.";
       this._selected = [];
@@ -953,7 +976,7 @@ export class McpGuardAccess extends LitElement {
         else next[key] = v;
         d.limits = next;
       });
-    const setApproval = (key: "expiry_seconds") => (v: number | undefined) =>
+    const setApproval = (key: "expiry_seconds" | "unlock_hours") => (v: number | undefined) =>
       this._edit((d) => {
         const next = { ...(d.approvals ?? {}) };
         if (v === undefined || Number.isNaN(v)) delete next[key];
@@ -973,11 +996,15 @@ export class McpGuardAccess extends LitElement {
           ${field("Control calls per hour", "control_calls_per_hour", limits.control_calls_per_hour, 30, 1, 1000, setLimit("control_calls_per_hour"))}
           ${field("Read calls per minute", "read_calls_per_minute", limits.read_calls_per_minute, 60, 1, 600, setLimit("read_calls_per_minute"))}
           ${field("Approval expiry (seconds)", "expiry_seconds", approvals.expiry_seconds, 300, 60, 900, setApproval("expiry_seconds"))}
+          ${field("Unlock for (hours)", "unlock_hours", approvals.unlock_hours, 2, 1, 24, setApproval("unlock_hours"))}
         </div>
         <div class="card-body">
           <ha-settings-row narrow>
             <span slot="heading">Quiet hours</span>
-            <span slot="description">No approval prompts in this window; actions that need one are refused.</span>
+            <span slot="description"
+              >Switches MCP Guard to Quiet at the start and back to Locked at the end. For anything smarter, set
+              <code>select.mcpguard_mode</code> from a scene or automation.</span
+            >
             <div class="quiet">
               ${quiet
                 ? html`
@@ -1276,6 +1303,22 @@ export class McpGuardAccess extends LitElement {
           html`<span style=${secondary}>${this._ruleText(row.control !== "deny" ? row.control_rule : row.read === "deny" ? row.read_rule : row.control_rule)}</span>`,
       },
       ai_text: { title: "AI labels", sortable: true, groupable: true, flex: 1, hidden: this.narrow },
+      anytime_text: {
+        title: "Anytime",
+        sortable: true,
+        groupable: true,
+        minWidth: "84px",
+        maxWidth: "96px",
+        hidden: this.narrow,
+        template: (row: EntityRow) =>
+          row.anytime
+            ? html`<ha-icon
+                title="Usable while MCP Guard is locked"
+                style="color:var(--primary-color);--mdc-icon-size:18px"
+                icon="mdi:clock-check-outline"
+              ></ha-icon>`
+            : nothing,
+      },
     };
   }
 
@@ -1303,7 +1346,11 @@ export class McpGuardAccess extends LitElement {
       if (row.control === "allow") counts.allow += 1;
       if (row.control === "ask") counts.ask += 1;
     }
-    const tableData = rows.map((row) => ({ ...row, ai_text: row.ai.map((r) => ROLE_TEXT[r] ?? r).join(", ") }));
+    const tableData = rows.map((row) => ({
+      ...row,
+      ai_text: row.ai.map((r) => ROLE_TEXT[r] ?? r).join(", "),
+      anytime_text: row.anytime ? "Anytime" : "",
+    }));
     const filtered = Object.values(this._filters).some(Boolean);
     return html`
       <div class="stack">
@@ -1351,12 +1398,16 @@ export class McpGuardAccess extends LitElement {
               ...Object.entries(ROLE_TEXT).map(([value, label]) => ({ value, label })),
               { value: "none", label: "No AI label" },
             ])}
+            ${this._filterSelect("anytime", "Anytime", [
+              { value: "yes", label: "Usable while locked" },
+              { value: "no", label: "Only when unlocked" },
+            ])}
             ${filtered
               ? html`<ha-button
                   appearance="plain"
                   size="s"
                   @click=${() => {
-                    this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "" };
+                    this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "", anytime: "" };
                   }}
                   >Clear</ha-button
                 >`
@@ -1374,6 +1425,13 @@ export class McpGuardAccess extends LitElement {
                 )}
                 <ha-button size="s" appearance="plain" ?disabled=${this._bulkBusy} @click=${() => void this._applyLabel(null)}
                   >Remove AI labels</ha-button
+                >
+                <span class="secondary">While locked:</span>
+                <ha-button size="s" appearance="outlined" ?disabled=${this._bulkBusy} @click=${() => void this._applyLabel(null, true)}
+                  >Allow anytime</ha-button
+                >
+                <ha-button size="s" appearance="plain" ?disabled=${this._bulkBusy} @click=${() => void this._applyLabel(null, false)}
+                  >Remove anytime</ha-button
                 >
               </div>`
             : nothing}

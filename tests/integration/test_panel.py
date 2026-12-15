@@ -143,6 +143,10 @@ async def test_status_reports_url_kill_switch_and_repairs(
         "connector_url": BASE + MCP_PATH,
         "kill_switch": "switch.mcpguard_enabled",
         "enabled": True,
+        "mode": "open",
+        "mode_entity": "select.mcpguard_mode",
+        "quiet_hours": None,
+        "unlock_hours": 2,
         "policy_valid": True,
         "issues": [],
     }
@@ -414,4 +418,4 @@ async def test_policy_entities_explain_every_entity(
         "unlabelled": 1,
         "ha_hidden": 1,
     }
-    assert before["mcpguard"] == 4  # the kill switch and three sensors
+    assert before["mcpguard"] == 5  # the kill switch, the mode select and three sensors

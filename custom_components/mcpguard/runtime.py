@@ -21,6 +21,7 @@ from .const import (
     DEFAULT_CLIENTS,
     DOMAIN,
     MCP_PATH,
+    MODE_LOCKED,
     PRM_FALLBACK,
     PRM_WELL_KNOWN,
 )
@@ -156,6 +157,12 @@ class Runtime:
     idempotency: IdempotencyCache = field(default_factory=IdempotencyCache)
     _last_notice: dict[str, float] = field(default_factory=dict)
     enabled_listeners: list[Callable[[], None]] = field(default_factory=list)
+    # §10.8 access mode and per-connection unlocks, in memory: a restart or reload re-locks.
+    mode: str = MODE_LOCKED
+    mode_listeners: list[Callable[[], None]] = field(default_factory=list)
+    unlocked: dict[str, float] = field(default_factory=dict)  # connection id -> monotonic expiry
+    unlock_prompts: dict[str, str] = field(default_factory=dict)  # connection id -> prompt id ("" = sending)
+    unlock_cooldown: dict[str, float] = field(default_factory=dict)  # connection id -> monotonic end
 
     # ---- URLs: from configuration, never from the request Host header (§7.3) ----
 

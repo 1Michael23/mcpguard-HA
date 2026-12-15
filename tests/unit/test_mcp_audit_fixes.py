@@ -41,6 +41,7 @@ class FakeRuntime:
         self.policy = policy
         self.audit = FakeAudit()
         self.enabled = True
+        self.mode = "open"
         self.limit_read_conn = SimpleNamespace(hit=lambda _key: True)
 
     def profile(self, name: str) -> Profile | None:

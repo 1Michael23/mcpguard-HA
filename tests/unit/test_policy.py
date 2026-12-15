@@ -36,8 +36,8 @@ LABELS = {
     "ai_ask": "ai_ask",
     "ai_never": "ai_never",
     "ai_protected": "ai_protected",
+    "ai_anytime": "ai_anytime",
 }
-NOON = time(12, 0)
 
 
 @pytest.fixture
@@ -49,8 +49,10 @@ def e(entity_id: str, *labels: str, **kw) -> EntityFacts:
     return EntityFacts(entity_id=entity_id, labels=frozenset(labels), **kw)
 
 
-def ev(policy, verb, *ents, profile="claude_chat", enabled=True, now=NOON, allow_ask=True):
-    return evaluate(policy, policy.profiles[profile], verb, ents, enabled=enabled, now=now, allow_ask=allow_ask)
+def ev(policy, verb, *ents, profile="claude_chat", enabled=True, quiet=False, locked=False, allow_ask=True):
+    return evaluate(
+        policy, policy.profiles[profile], verb, ents, enabled=enabled, quiet=quiet, locked=locked, allow_ask=allow_ask
+    )
 
 
 def test_default_deny(policy) -> None:
@@ -130,16 +132,16 @@ def test_no_policy_denies() -> None:
     """I8."""
     from custom_components.mcpguard.policy.engine import Profile
 
-    d = evaluate(None, Profile("x"), READ, [e("light.a")], enabled=True, now=NOON)
+    d = evaluate(None, Profile("x"), READ, [e("light.a")], enabled=True)
     assert (d.tier, d.reason) == (Tier.DENY, "no_policy")
 
 
 def test_disabled_checked_before_no_policy() -> None:
     from custom_components.mcpguard.policy.engine import Profile
 
-    d = evaluate(None, Profile("x"), READ, [e("light.a")], enabled=False, now=NOON)
+    d = evaluate(None, Profile("x"), READ, [e("light.a")], enabled=False)
     assert (d.tier, d.reason) == (Tier.DENY, "disabled")
-    assert evaluate(None, Profile("x"), READ, [], enabled=False, now=NOON).reason == "disabled"
+    assert evaluate(None, Profile("x"), READ, [], enabled=False).reason == "disabled"
 
 
 def test_entity_cap_forces_ask(policy) -> None:
@@ -153,26 +155,44 @@ def test_entity_cap_forces_ask(policy) -> None:
     assert (static.tier, static.reason) == (Tier.DENY, "no_ask_tier")
 
 
-def test_quiet_hours_turn_ask_into_deny() -> None:
-    opts = default_policy_options(LABELS)
-    opts["approvals"]["quiet_hours"] = {"start": "22:30", "end": "07:00"}
-    policy = parse_policy(opts)
-    d = ev(policy, CONTROL, e("switch.a", "ai_ask"), now=time(23, 0))
-    assert (d.tier, d.reason) == (Tier.DENY, "quiet_hours")
-    assert ev(policy, CONTROL, e("switch.a", "ai_ask"), now=time(6, 59)).reason == "quiet_hours"
-    assert ev(policy, CONTROL, e("switch.a", "ai_ask"), now=time(7, 0)).tier is Tier.ASK
-    assert ev(policy, CONTROL, e("light.a", "ai_control"), now=time(23, 0)).tier is Tier.ALLOW
-    assert ev(policy, CONTROL, e("light.a", "ai_control"), now=time(22, 30)).tier is Tier.ALLOW
-    assert ev(policy, CONTROL, e("light.a", "ai_control", "ai_ask"), now=time(22, 30)).reason == "quiet_hours"
+def test_quiet_mode_turns_ask_into_deny(policy) -> None:
+    d = ev(policy, CONTROL, e("switch.a", "ai_ask"), quiet=True)
+    assert (d.tier, d.reason) == (Tier.DENY, "quiet")
+    assert ev(policy, CONTROL, e("switch.a", "ai_ask")).tier is Tier.ASK
+    assert ev(policy, CONTROL, e("light.a", "ai_control"), quiet=True).tier is Tier.ALLOW
+    assert ev(policy, CONTROL, e("light.a", "ai_control", "ai_ask"), quiet=True).reason == "quiet"
 
 
-def test_quiet_hours_apply_to_entity_limit_asks() -> None:
-    opts = default_policy_options(LABELS)
-    opts["approvals"]["quiet_hours"] = {"start": "22:30", "end": "07:00"}
-    policy = parse_policy(opts)
+def test_quiet_mode_applies_to_entity_limit_asks(policy) -> None:
     ents = [e(f"light.l{i}", "ai_control") for i in range(11)]
-    d = ev(policy, CONTROL, *ents, now=time(23, 0))
-    assert (d.tier, d.reason, d.rule) == (Tier.DENY, "quiet_hours", "limit:entities_per_call")
+    d = ev(policy, CONTROL, *ents, quiet=True)
+    assert (d.tier, d.reason, d.rule) == (Tier.DENY, "quiet", "limit:entities_per_call")
+
+
+def test_quiet_hours_window(policy) -> None:
+    from custom_components.mcpguard.policy.engine import QuietHours
+
+    qh = QuietHours(time(22, 30), time(7, 0))
+    assert qh.contains(time(23, 0)) and qh.contains(time(6, 59))
+    assert not qh.contains(time(7, 0)) and not qh.contains(time(12, 0))
+
+
+def test_locked_reaches_only_anytime(policy) -> None:
+    """§10.8: locked limits the set to AI anytime; the label never widens policy (B32)."""
+    assert policy.anytime_labels == frozenset({"ai_anytime"})
+    lamp = e("light.a", "ai_control")
+    pump = e("switch.pump", "ai_control", "ai_anytime")
+    assert ev(policy, CONTROL, lamp).tier is Tier.ALLOW
+    locked = ev(policy, CONTROL, lamp, locked=True)
+    assert (locked.tier, locked.rule) == (Tier.DENY, "locked")
+    assert ev(policy, CONTROL, pump, locked=True).tier is Tier.ALLOW
+    assert ev(policy, CONTROL, lamp, pump, locked=True).tier is Tier.DENY  # one locked entity denies all
+    assert ev(policy, CONTROL, e("light.ro", "ai_read", "ai_anytime"), locked=True).tier is Tier.DENY
+    assert ev(policy, READ, e("sensor.x", "ai_anytime"), locked=True).tier is Tier.DENY  # unlabelled stays hidden
+    never = e("switch.n", "ai_control", "ai_never", "ai_anytime")
+    assert ev(policy, CONTROL, never, locked=True).rule == "invariant"
+    assert not is_visible(policy, policy.profiles["claude_chat"], lamp, locked=True)
+    assert is_visible(policy, policy.profiles["claude_chat"], pump, locked=True)
 
 
 def test_is_visible_without_policy() -> None:

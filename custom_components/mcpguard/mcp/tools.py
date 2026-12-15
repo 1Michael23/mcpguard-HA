@@ -9,9 +9,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 import hashlib
 import json
+import logging
 import math
 import time as _time
 from typing import TYPE_CHECKING, Any, cast
@@ -23,6 +24,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar, floor_registry as fr
 from homeassistant.util import dt as dt_util
 
+from ..access import unlocked_until
 from ..audit import AuditRecord
 from ..const import CONF_SYSTEM_USER, TEXT
 from ..facts import FactsBuilder
@@ -43,6 +45,9 @@ from . import history
 if TYPE_CHECKING:
     from ..runtime import Runtime
     from ..store import Connection
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ToolError(Exception):
@@ -68,6 +73,11 @@ class ToolContext:
     profile: Profile | None
     source_ip: str | None
     _t0: float = 0.0
+    # §10.8: a locked connection reaches only AI anytime entities; `lock_blocked` records that the
+    # lock (not policy) hid or denied something, which is what may send an unlock prompt.
+    locked: bool = False
+    quiet: bool = False
+    lock_blocked: bool = False
 
     async def begin(self, tool: str, args: Any, *, flush: bool = False) -> AuditRecord:
         self._t0 = _time.monotonic()
@@ -89,20 +99,29 @@ class ToolContext:
 
     # ---- visibility helpers -------------------------------------------------------
 
-    def visible_states(self, fb: FactsBuilder) -> list[tuple[State, EntityFacts]]:
+    def sees(self, facts: EntityFacts) -> bool:
+        """Whether this call may see the entity: policy, then the lock (§12.1, §10.8)."""
         assert self.profile is not None and self.rt.policy is not None
+        if not is_visible(self.rt.policy, self.profile, facts):
+            return False
+        if self.locked and not is_visible(self.rt.policy, self.profile, facts, locked=True):
+            self.lock_blocked = True
+            return False
+        return True
+
+    def visible_states(self, fb: FactsBuilder) -> list[tuple[State, EntityFacts]]:
         out = []
         for state in self.rt.hass.states.async_all():
             if not fb.usable(state.entity_id):
                 continue
             facts = fb.facts(state.entity_id)
-            if is_visible(self.rt.policy, self.profile, facts):
+            if self.sees(facts):
                 out.append((state, facts))
         return out
 
     def control_tier(self, facts: EntityFacts) -> Tier:
         assert self.profile is not None and self.rt.policy is not None
-        tier, _ = entity_tier(self.rt.policy, self.profile, CONTROL, facts)
+        tier, _ = entity_tier(self.rt.policy, self.profile, CONTROL, facts, locked=self.locked)
         if tier is Tier.ASK and not self.ask_tier:
             return Tier.DENY
         return tier
@@ -177,7 +196,7 @@ async def _whoami(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> d
         tier = ctx.control_tier(facts)
         allow += tier is Tier.ALLOW
         ask += tier is Tier.ASK
-    qh = rt.policy.approvals.quiet_hours
+    until = unlocked_until(rt, ctx.conn.id)
     out = {
         "client": ctx.conn.client_name,
         "profile": profile.name,
@@ -189,7 +208,11 @@ async def _whoami(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> d
             # Proposals arrive in M4: until then an ask is refused, never prompted.
             "available": False,
             "expiry_seconds": rt.policy.approvals.expiry_seconds,
-            "quiet_hours_now": bool(qh and qh.contains(dt_util.now().time())),
+        },
+        "access": {
+            "mode": rt.mode,
+            "locked": ctx.locked,
+            "unlocked_until": history.iso(datetime.fromtimestamp(until, UTC)) if until else None,
         },
         "limits": {
             "entities_per_call": rt.policy.limits.entities_per_call,
@@ -295,7 +318,7 @@ async def _get_state(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -
     not_visible = 0
     for eid in ids:
         state = ctx.rt.hass.states.get(eid)
-        if state is None or not fb.usable(eid) or not is_visible(ctx.rt.policy, ctx.profile, fb.facts(eid)):
+        if state is None or not fb.usable(eid) or not ctx.sees(fb.facts(eid)):
             not_visible += 1  # denied and missing look the same (P5)
             continue
         states.append(
@@ -356,7 +379,7 @@ async def _get_history(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord)
     if end - start > timedelta(days=MAX_HISTORY_DAYS):
         raise ToolError(f"the span may be at most {MAX_HISTORY_DAYS} days; page through it with start/end.")
     fb = FactsBuilder(hass)
-    visible = [e for e in ids if fb.usable(e) and is_visible(ctx.rt.policy, ctx.profile, fb.facts(e))]
+    visible = [e for e in ids if fb.usable(e) and ctx.sees(fb.facts(e))]
     meta: dict[str, Any] = {
         "start": history.iso(start),
         "end": history.iso(end),
@@ -556,6 +579,10 @@ async def _control_once(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord
 
     if res.too_deep:
         return deny("group_depth", "policy")  # unresolved means denied (B8)
+    if res.missing:
+        # P5/B30: a named entity that is missing, disabled or hidden denies the whole call exactly
+        # like a denied one, so an agent cannot probe which hidden entities exist.
+        return deny("unresolved", "policy")
     fb = FactsBuilder(hass)
     decision = evaluate(
         policy,
@@ -563,12 +590,16 @@ async def _control_once(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord
         CONTROL,
         [fb.facts(e) for e in [*res.entities, *res.groups]] if res.entities else [],
         enabled=rt.enabled,
-        now=dt_util.now().time(),
+        quiet=ctx.quiet,
+        locked=ctx.locked,
         allow_ask=ctx.ask_tier,
     )
+    if decision.tier is Tier.DENY and ctx.locked and decision.reason == "policy":
+        unlocked = evaluate(policy, profile, CONTROL, [fb.facts(e) for e in [*res.entities, *res.groups]], enabled=True)
+        ctx.lock_blocked = unlocked.tier is not Tier.DENY
     if decision.tier is Tier.DENY:
-        if decision.reason == "quiet_hours":
-            return deny(decision.rule, "quiet_hours", "quiet_hours")
+        if decision.reason == "quiet":
+            return deny(decision.rule, "quiet", "quiet")
         if decision.reason == "disabled":
             return deny("kill_switch", "disabled", "disabled")
         return deny(decision.rule or decision.reason, "policy")
@@ -599,15 +630,21 @@ async def _control_once(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord
         data: dict[str, Any] = {"entity_id": ids}
         if action.field is not None:
             data[action.field] = value
+        call = asyncio.ensure_future(
+            hass.services.async_call(domain, action.service, data, blocking=True, context=context)
+        )
         try:
             async with asyncio.timeout(SERVICE_TIMEOUT):
-                await asyncio.shield(
-                    hass.services.async_call(domain, action.service, data, blocking=True, context=context)
-                )
+                await asyncio.shield(call)
         except TimeoutError:
+            call.add_done_callback(_late_failure)
             note = "Home Assistant is still carrying this out; check the state shortly."
-        except HomeAssistantError as err:
-            message = sanitize_text(str(err) or type(err).__name__, 200)
+        except Exception as err:
+            if isinstance(err, HomeAssistantError | vol.Invalid):
+                message = sanitize_text(str(err) or type(err).__name__, 200)
+            else:
+                _LOGGER.exception("Service %s.%s failed during a control call", domain, action.service)
+                message = "Home Assistant could not carry this out; the owner can check its log."
             ctx.finish(rec, decision="allow", rule=decision.rule, outcome="service_error", ha_result=message)
             return {"status": "error", "entities": done, "message": message, "audit_id": rec.id}, "allow"
         done.extend(ids)
@@ -616,6 +653,12 @@ async def _control_once(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord
     if note:
         out["note"] = note
     return out, "allow"
+
+
+def _late_failure(call: asyncio.Future[Any]) -> None:
+    """A service call that outlived SERVICE_TIMEOUT: log its failure instead of losing it."""
+    if not call.cancelled() and (err := call.exception()) is not None:
+        _LOGGER.warning("A control call that timed out later failed: %s", err)
 
 
 # ---- registry --------------------------------------------------------------------------
