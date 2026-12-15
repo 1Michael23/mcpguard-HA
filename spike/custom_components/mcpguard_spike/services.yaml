@@ -1,0 +1,18 @@
+send_test_prompt:
+  fields:
+    message:
+      example: "Tap Approve with the phone unlocked."
+      selector:
+        text:
+decide:
+  fields:
+    prompt_id:
+      required: true
+      selector:
+        text:
+    decision:
+      required: true
+      selector:
+        select:
+          options: ["approve", "reject"]
+clear_observations:

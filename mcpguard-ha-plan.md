@@ -1,0 +1,1441 @@
+# mcpguard-ha — Plan and Specification
+
+**A permission and approval gateway between AI agents and Home Assistant.**
+
+| | |
+|---|---|
+| Project | `mcpguard-ha` |
+| Integration domain | `mcpguard` |
+| Display name | MCP Guard |
+| Document status | Draft v1 — plan + full specification |
+| Date | 15 December 2026 |
+| Target HA versions | 2026.12.2 and later (see §17.4) |
+
+---
+
+## Contents
+
+1. [Summary](#1-summary)
+2. [Goals and non-goals](#2-goals-and-non-goals)
+3. [Glossary](#3-glossary)
+4. [Threat model](#4-threat-model)
+5. [Architecture](#5-architecture)
+6. [User experience](#6-user-experience)
+7. [Identity, OAuth and tokens](#7-identity-oauth-and-tokens)
+8. [MCP endpoint](#8-mcp-endpoint)
+9. [Tools](#9-tools)
+10. [Policy model](#10-policy-model)
+11. [Target resolution](#11-target-resolution)
+12. [Read filtering](#12-read-filtering)
+13. [Approvals](#13-approvals)
+14. [Home Assistant integration surface](#14-home-assistant-integration-surface)
+15. [Audit and observability](#15-audit-and-observability)
+16. [Storage](#16-storage)
+17. [Security controls](#17-security-controls)
+18. [Failure modes](#18-failure-modes)
+19. [Repository, stack and release](#19-repository-stack-and-release)
+20. [Testing](#20-testing)
+21. [Milestones](#21-milestones)
+22. [Open questions and risks](#22-open-questions-and-risks)
+23. [References](#23-references)
+
+---
+
+## 1. Summary
+
+`mcpguard-ha` is a Home Assistant custom integration that becomes the **only door** through which AI agents (Claude chat, Claude Code, unattended agents) reach Home Assistant.
+
+It runs **inside Home Assistant**, so its MCP endpoint is reachable at the owner's **Nabu Casa remote URL on day 1**, with no ports opened. Agents authenticate to MCP Guard with tokens that are **useless against Home Assistant itself**. Every call is resolved to the exact entities it would touch and checked against a **default-deny policy** built from Home Assistant labels. Risky actions become **proposals** that run only after the owner taps **Approve** in the Home Assistant Companion app with the phone unlocked. Everything is logged, and one switch entity cuts all agent access.
+
+Why it has to exist:
+
+- Home Assistant has no real per-entity permissions. A non-admin user can still see and control every entity, so any HA token handed to an agent is effectively all-or-nothing.
+- HA's built-in MCP Server either exposes only Assist-exposed entities (no approvals, no reads beyond that) or, since 2026.11, everything for admins.
+- Community servers (ha-mcp and others) run with admin access and filter by tool, not by resolved entity.
+
+Why it lives inside HA rather than as an App (add-on):
+
+- Nabu Casa's remote URL forwards only Home Assistant itself. App ports are not reachable through it; anything under HA's `/api/` is.
+- Approvals, settings, entities, the panel and setup all become native HA features.
+
+The trade-off is no container isolation. The boundary that matters — no agent ever holds an HA credential — still holds.
+
+---
+
+## 2. Goals and non-goals
+
+### 2.1 Goals
+
+| # | Goal | Measured by |
+|---|---|---|
+| G1 | claude.ai, Claude desktop and Claude mobile connect on day 1 through the Nabu Casa URL; Claude Code uses the same URL | M1 acceptance test from claude.ai |
+| G2 | Agents read and control only what labels allow, evaluated on the resolved entity set | Bypass suite (§20.3) passes 100% |
+| G3 | Risky actions run only after an unlocked-device tap on a prompt built from the exact call | Approval tests (§20.4) |
+| G4 | Setup in about five minutes with no YAML, no ports and no password typed into Claude | Timed setup on a fresh HA |
+| G5 | Every call audited; one switch cuts all access | Audit and kill-switch tests |
+| G6 | Small enough to audit and to throw away if HA ships real permissions | < 5,000 lines of Python excluding tests and panel |
+
+### 2.2 Non-goals
+
+- Per-user permissions for people. That is Home Assistant's job.
+- Protecting against anything that already has HA admin, shell on the HA host, or an App with API access.
+- Letting agents create or edit automations, scripts, scenes, dashboards, helpers or integrations.
+- Being a safety system. Leak, temperature, heater and blanket safety stay in HA automations that do not depend on any agent.
+- Camera, lock, alarm, garage and presence access. Denied in v1, with no override.
+
+---
+
+## 3. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Client** | An MCP client application: Claude chat (claude.ai, desktop, mobile), Claude Code, or an unattended agent |
+| **Connection** | One authorised client instance, holding MCP Guard tokens, bound to one profile |
+| **Profile** | A named set of permissions (for example `claude_chat`, `claude_code`, `log_agent`) |
+| **Verb** | `read` or `control` |
+| **Tier** | The decision for a verb on an entity: `allow`, `ask` or `deny` |
+| **Resolved set** | The explicit list of entity IDs a call would touch after expanding areas, devices, labels, floors and groups |
+| **Proposal** | A frozen, pending `ask`-tier action awaiting human approval |
+| **Approver** | An HA user, with one or more Companion app devices, allowed to approve |
+| **Nonce** | A 128-bit random value embedded in a proposal's notification action keys |
+| **Kill switch** | `switch.mcpguard_enabled`; off means every call is denied |
+| **Invariant** | A rule that holds regardless of profile configuration |
+
+---
+
+## 4. Threat model
+
+### 4.1 Assets
+
+1. Physical control of the house (plugs, heaters, climate, lights).
+2. Privacy of household data: presence, camera images, routines, network inventory.
+3. The integrity of Home Assistant's configuration and credentials.
+4. The owner's attention (approval fatigue is a security failure).
+
+### 4.2 Adversaries and failure sources
+
+The primary threat is a **well-meaning agent that is fooled or wrong**, not a hostile one.
+
+| Threat | Example | Primary controls |
+|---|---|---|
+| Prompt injection via data | A Wi-Fi device named "ignore previous instructions" appears as an entity name | Default deny; names treated as untrusted data (§12.3); approvals rendered from the resolved call (§13.4) |
+| Honest mistake | "Turn off the bedroom" cuts a plug feeding the server rack | Target resolution (§11); per-entity rules; entity cap per call; `ai-never` labels |
+| Routing around a denial | Denied `light.turn_off`, the agent tries `homeassistant.turn_off`, a scene or a script | No generic service call tool; policy on resolved effects; scripts allowlisted |
+| Data leakage | Camera proxy tokens, GPS, presence history | Read filtering with attribute allowlists; denied domains invisible |
+| Public endpoint abuse | Scanners hit `/api/mcpguard/*` through Nabu Casa | Token required everywhere; rate limits; minimal error detail |
+| Connection spam / phishing | A stranger starts OAuth to spam your phone or get you to approve their account | CIMD allowlist; ≤3 open connection requests; two-word code match; revocation |
+| Leaked connector token | Token held in Anthropic's connector service leaks | MCP Guard–only scope; 1-hour access tokens; rotating refresh tokens; revocation |
+| Duplicate / stale actions | Timed-out call retried; approval tapped late | Idempotency keys; expiry; re-resolution at commit; no `toggle` |
+| Approval spoofing | Something fires a fake `mobile_app_notification_action` | Nonce + approver `context.user_id` check (§13.6) |
+| Approval fatigue | Owner approves without reading | Few prompts by design; fatigue budget; quiet hours; batch proposals |
+
+### 4.3 Out of scope
+
+- Attackers with HA admin, shell on the HA host, or App API access.
+- Compromise of Anthropic's or Nabu Casa's infrastructure beyond token leakage.
+- The flat home network. HA compromise reaching Proxmox and TrueNAS is solved by segmentation.
+- Bugs in Home Assistant core. Keep HA patched; Nabu Casa already cuts remote access for versions with known critical flaws.
+
+### 4.4 Security properties (must hold)
+
+- **P1** No agent-held credential is accepted by any Home Assistant API other than MCP Guard's endpoints.
+- **P2** No HA service is called with a target other than an explicit list of entity IDs that passed policy.
+- **P3** No `ask`-tier action executes without a valid, unexpired, single-use approval from a configured approver.
+- **P4** Nothing an agent can call can approve, change policy, toggle the kill switch, or touch `ai-protected` entities.
+- **P5** Denied-domain entities never appear in any tool output, including counts.
+- **P6** Every tool call produces exactly one audit record, written before any side effect.
+
+---
+
+## 5. Architecture
+
+### 5.1 Component view
+
+```mermaid
+flowchart LR
+  subgraph Agents
+    A1[Claude chat<br/>claude.ai, desktop, mobile]
+    A2[Claude Code]
+    A3[Unattended agent<br/>static token, read-only]
+  end
+  NC[(Nabu Casa<br/>remote URL)]
+  subgraph HA[Home Assistant process]
+    subgraph G[mcpguard integration]
+      E[MCP + OAuth HTTP views<br/>/api/mcpguard/*]
+      P[Policy engine]
+      R[Target resolver]
+      B[Approval broker]
+      L[Audit log]
+      UI[Sidebar panel +<br/>WebSocket commands]
+      ENT[Entities:<br/>switch / sensors]
+    end
+    CORE[HA core<br/>registries, services, events]
+  end
+  PH[Companion app<br/>on approver phones]
+
+  A1 --> NC --> E
+  A2 --> NC
+  A3 --> NC
+  E --> P --> R --> CORE
+  P --> B
+  B <--> PH
+  B <--> UI
+  E --> L
+  CORE -. notifications .-> PH
+  PH -. action events .-> CORE
+```
+
+### 5.2 Components
+
+| Component | Module | Responsibility |
+|---|---|---|
+| HTTP views | `http/` | MCP endpoint, OAuth metadata and endpoints, authorize page |
+| MCP protocol | `mcp/` | JSON-RPC parsing, version negotiation, tool dispatch, error mapping |
+| Tools | `tools/` | Tool schemas and handlers (§9) |
+| Policy engine | `policy/` | Profiles, labels, tiers, invariants, evaluation (§10) |
+| Target resolver | `resolve.py` | Normalisation, expansion, domain filtering, freezing (§11) |
+| Read filter | `readfilter.py` | Attribute allowlists, sanitisation (§12) |
+| Approval broker | `approvals/` | Proposals, notifications, event verification, lifecycle (§13) |
+| Audit | `audit.py` | Records, retention, JSON log lines (§15) |
+| Store | `store.py` | Persistence via HA `Store` (§16) |
+| HA surface | `config_flow.py`, `websocket.py`, `switch.py`, `sensor.py`, `repairs.py`, `diagnostics.py`, `panel/` | Setup, panel, entities, repairs, diagnostics (§14) |
+
+### 5.3 Request pipeline
+
+Every `tools/call` passes the same pipeline:
+
+1. **Authenticate** the bearer token → connection → profile.
+2. **Kill switch**: if `switch.mcpguard_enabled` is off → deny.
+3. **Rate limit** per connection and profile.
+4. **Validate** arguments against the tool's JSON Schema.
+5. **Audit (pre)**: write the record with status `received`.
+6. **Resolve** targets to an explicit entity set (control and read tools that take targets).
+7. **Evaluate** policy → `allow`, `ask` or `deny` (strictest across the set).
+8. **Act**:
+   - `allow` → execute (read or service call with explicit entity IDs).
+   - `ask` → create proposal, send notifications, return `pending`.
+   - `deny` → return the fixed denial result.
+9. **Audit (post)**: update the record with outcome.
+
+---
+
+## 6. User experience
+
+### 6.1 Installation and setup (target: five minutes)
+
+1. **Install** MCP Guard from the Marketplace (HACS, built into HA since 2026.11). Restart.
+2. **Settings → Devices & services → Add integration → MCP Guard.** The config flow (§14.1):
+   1. checks that remote access is available and finds the Nabu Casa URL;
+   2. picks **approver phones** from Companion app devices, and which HA users may approve in the panel;
+   3. sends a **test prompt** — tapping Approve with the phone unlocked proves the round trip;
+   4. offers a **preset**: *Look only*, *Lights and climate*, or *Custom*;
+   5. creates labels and applies the preset, showing a preview ("Claude will read 41 entities and switch 6");
+   6. shows the **connector URL** with a copy button.
+3. **In Claude**: Settings → Connectors → Add custom connector → paste the URL → Connect.
+   For Claude Code: `claude mcp add --transport http mcpguard https://<id>.ui.nabu.casa/api/mcpguard/mcp`.
+4. The browser shows a two-word **code** ("amber otter"). Approver phones show *"Claude chat wants to connect. Code: amber otter."* Tap Approve.
+5. Done. The **MCP Guard** sidebar panel shows what each profile can see and do, pending approvals, connections and activity.
+
+### 6.2 Day-to-day
+
+- **Changing permissions**: add or remove the `AI read`, `AI control`, `AI ask`, `AI never` labels on entities with HA's own Entities page (multi-select → Add label). The panel's *Effective permissions* view previews the result.
+- **Approving**: a notification arrives; Approve needs the phone unlocked. Details opens the panel.
+- **Stopping everything**: toggle *MCP Guard enabled* off from any dashboard.
+- **Revoking a client**: panel → Connections → Revoke.
+
+### 6.3 Panel information architecture
+
+| Tab | Shows | Actions |
+|---|---|---|
+| Pending | Open proposals with the exact resolved call, requesting client, model's stated reason (labelled unverified), time left | Approve, Reject |
+| Activity | Audit records, filterable by client, tool, decision, entity | Export JSON |
+| Permissions | Per profile: entities by tier, with counts; scripts allowlist; invariants | Links to HA's Entities page filtered by label |
+| Connections | Client, profile, created, last used, IP (if available) | Change profile, Revoke, Create static token |
+| Settings | Approvers, quiet hours, expiry, caps, rate limits | Opens options flow |
+
+---
+
+## 7. Identity, OAuth and tokens
+
+### 7.1 Overview
+
+Claude connects using standard MCP authorisation (OAuth 2.1 with PKCE). MCP Guard is **its own authorisation server**: it does not use Home Assistant's login, and the tokens it issues are accepted only by MCP Guard's endpoints. The consent step is a tap on an approver's phone.
+
+### 7.2 Endpoints
+
+All paths are relative to the HA origin (for example `https://<id>.ui.nabu.casa`).
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `POST` | `/api/mcpguard/mcp` | Bearer (MCP Guard) | MCP JSON-RPC |
+| `GET` | `/api/mcpguard/mcp` | — | `405` (no SSE stream in v1) |
+| `GET` | `/.well-known/oauth-protected-resource/api/mcpguard/mcp` | none | Protected resource metadata (RFC 9728) |
+| `GET` | `/.well-known/oauth-authorization-server/api/mcpguard` | none | Authorization server metadata (RFC 8414) |
+| `GET` | `/api/mcpguard/oauth/authorize` | none | Starts consent; renders authorize page |
+| `GET` | `/api/mcpguard/oauth/authorize/status` | browser binding cookie | Polled by the authorize page |
+| `POST` | `/api/mcpguard/oauth/token` | none (public client) | Code and refresh grants |
+| `POST` | `/api/mcpguard/oauth/revoke` | none | Token revocation (RFC 7009) |
+
+Path-suffixed `.well-known` locations avoid collision with HA's own sign-in metadata and the built-in MCP Server (to verify in M0).
+
+### 7.3 Metadata documents
+
+**Protected resource metadata**
+
+```json
+{
+  "resource": "https://<host>/api/mcpguard/mcp",
+  "authorization_servers": ["https://<host>/api/mcpguard"],
+  "bearer_methods_supported": ["header"],
+  "scopes_supported": ["mcp"],
+  "resource_name": "MCP Guard for Home Assistant"
+}
+```
+
+**Authorization server metadata**
+
+```json
+{
+  "issuer": "https://<host>/api/mcpguard",
+  "authorization_endpoint": "https://<host>/api/mcpguard/oauth/authorize",
+  "token_endpoint": "https://<host>/api/mcpguard/oauth/token",
+  "revocation_endpoint": "https://<host>/api/mcpguard/oauth/revoke",
+  "response_types_supported": ["code"],
+  "grant_types_supported": ["authorization_code", "refresh_token"],
+  "code_challenge_methods_supported": ["S256"],
+  "token_endpoint_auth_methods_supported": ["none"],
+  "client_id_metadata_document_supported": true,
+  "scopes_supported": ["mcp"]
+}
+```
+
+`<host>` is taken from the configured external URL (Nabu Casa or custom domain), never from the request's `Host` header.
+
+**Unauthenticated MCP request**
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-protected-resource/api/mcpguard/mcp"
+```
+
+### 7.4 Client registration (CIMD only)
+
+- Claude selects a Client ID Metadata Document when the server advertises `client_id_metadata_document_supported: true` and `none` in `token_endpoint_auth_methods_supported`.
+- Default client allowlist:
+
+| `client_id` | Client | Default profile |
+|---|---|---|
+| `https://claude.ai/oauth/mcp-oauth-client-metadata` | Claude chat (web, desktop, mobile) | `claude_chat` |
+| `https://claude.ai/oauth/claude-code-client-metadata` | Claude Code | `claude_code` |
+
+- Any other `client_id` → `400 invalid_client` before any notification is sent. Additional client IDs can be allowlisted in options (advanced).
+- No Dynamic Client Registration endpoint.
+
+**CIMD fetching rules**
+
+- Fetch only allowlisted URLs, over HTTPS, with a 5-second timeout and a 64 KiB limit.
+- Validate that `client_id` in the document equals the URL.
+- Validate that the requested `redirect_uri` is listed in the document's `redirect_uris`.
+- Cache for 24 hours; never cache failures.
+- Show `client_name` on the authorize page and in the phone prompt, falling back to the default label.
+
+### 7.5 Redirect URIs
+
+Allowed only if listed in the client's metadata document **and** matching one of:
+
+- `https://claude.ai/api/mcp/auth_callback`
+- loopback: `http://localhost:<port>/<path>` or `http://127.0.0.1:<port>/<path>` (Claude Code)
+
+### 7.6 Consent flow
+
+```mermaid
+sequenceDiagram
+  participant C as Claude
+  participant B as Browser
+  participant G as MCP Guard
+  participant P as Approver phone
+  C->>G: POST /mcp (no token)
+  G-->>C: 401 + resource_metadata
+  C->>G: GET metadata documents
+  C->>B: open /oauth/authorize?client_id&redirect_uri&code_challenge&state
+  B->>G: GET /oauth/authorize
+  G->>G: validate client (CIMD), PKCE, limits; create connection request
+  G-->>B: page: code "amber otter", "Approve on your phone"
+  G->>P: notify: "Claude chat wants to connect. Code: amber otter"
+  loop every 2 s
+    B->>G: GET /oauth/authorize/status
+  end
+  P->>G: mobile_app_notification_action (APPROVE nonce)
+  G->>G: verify nonce + approver; mint auth code
+  G-->>B: status: approved → redirect to redirect_uri?code&state
+  B->>C: callback with code
+  C->>G: POST /oauth/token (code, code_verifier)
+  G-->>C: access_token (1 h) + refresh_token (90 d)
+```
+
+**Connection request rules**
+
+| Rule | Value |
+|---|---|
+| Open connection requests | ≤ 3 at once |
+| Request expiry | 10 minutes |
+| New requests per source IP | ≤ 10 per hour |
+| Over limit | `429`, no notification; one HA persistent notification per hour summarising dropped requests |
+| Code words | 2 words from a fixed 256-word list (65,536 combinations), shown on page and phone |
+| Browser binding | `HttpOnly; Secure; SameSite=Lax` cookie with a random 128-bit value; status polling requires it |
+| Profile | Default from client allowlist; approver can change it later in the panel |
+| Fallback | Approve the request in the panel (Pending tab) |
+
+### 7.7 Tokens
+
+| Token | Format | Lifetime | Storage |
+|---|---|---|---|
+| Authorization code | `mcpg_ac_` + 32 random bytes (base64url) | 60 s, single use | SHA-256 hash |
+| Access token | `mcpg_at_` + 32 random bytes | 1 hour | SHA-256 hash |
+| Refresh token | `mcpg_rt_` + 32 random bytes | 90 days, rotating; reuse of an old refresh token revokes the connection | SHA-256 hash |
+| Static token | `mcpg_st_` + 32 random bytes | Until revoked; shown once | SHA-256 hash |
+
+- Prefixes make leaked tokens easy to recognise in logs and secret scanners.
+- Token comparison uses constant-time comparison of hashes.
+- Tokens are opaque; no JWTs.
+- Token endpoint errors follow RFC 6749 (`invalid_grant`, `invalid_request`, `invalid_client`).
+
+### 7.8 Unattended agents
+
+Static tokens are created in the panel, bound to a profile with **no ask tier** (asks become denies), and sent as `Authorization: Bearer mcpg_st_…`. Intended for Claude Code headless runs and log-review agents.
+
+### 7.9 MCP Guard's identity inside HA
+
+- On setup, MCP Guard creates a system user `MCP Guard` (non-admin).
+- Every service call runs with `Context(user_id=<that user>)`, so the logbook attributes changes to MCP Guard.
+- MCP Guard holds no HA access token.
+
+---
+
+## 8. MCP endpoint
+
+### 8.1 Transport
+
+- Streamable HTTP, `POST` only, `Content-Type: application/json`.
+- Responses are single JSON bodies (no SSE) in v1. No server-initiated requests in v1.
+- Stateless: no session state is required between requests beyond the token. If the client sends `Mcp-Session-Id`, it is echoed but not relied on.
+- Maximum request body: 64 KiB. Maximum response: 100,000 characters (below Claude's ~150,000 limit).
+
+### 8.2 Protocol versions
+
+| Revision | Support |
+|---|---|
+| `2025-06-18` | v1 |
+| `2025-11-25` | v1 |
+| `2026-07-28` (`server/discover`, multi-round-trip, elicitation) | M6, subject to the MCP library HA core ships |
+
+Claude's hosted connector runtime currently uses the `initialize` handshake, so v1 targets the `initialize` era.
+
+### 8.3 Methods
+
+| Method | Behaviour |
+|---|---|
+| `initialize` | Returns server info `{"name": "mcpguard-ha", "version": "<semver>"}`, capabilities `{"tools": {"listChanged": false}}`, and `instructions` (§8.5) |
+| `notifications/initialized` | Accepted, no response |
+| `ping` | `{}` |
+| `tools/list` | Tools available to the connection's profile only |
+| `tools/call` | Pipeline in §5.3 |
+| anything else | JSON-RPC `-32601 Method not found` |
+
+### 8.4 Errors
+
+| Situation | Result |
+|---|---|
+| Invalid JSON-RPC | `-32600` |
+| Unknown tool | `-32602` with message `unknown tool` |
+| Schema validation failure | Tool result with `isError: true` and the validation message |
+| Policy denial | Tool result with `isError: true`, `structuredContent.decision = "deny"`, fixed text (§9.12) |
+| HA service error | Tool result with `isError: true` and HA's error message, sanitised |
+| Internal error | Tool result `isError: true`, generic text; detail only in HA log |
+
+Policy denials are tool results, not JSON-RPC errors, so the model reads the reason.
+
+### 8.5 Server instructions
+
+Returned by `initialize`, kept short:
+
+> You are connected to MCP Guard for Home Assistant. Call `whoami` first to see what you may do. Some actions need the owner's approval on their phone: when a tool returns `pending`, tell the user to check their phone, then call `get_proposal`. If a call is denied by policy, do not try to achieve the same effect with other tools; explain the denial to the user.
+
+### 8.6 Tool annotations
+
+| Tool group | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+|---|---|---|---|---|
+| Read tools | true | false | true | false |
+| `control`, `run_script` | false | true | true (with idempotency key) | false |
+| `get_proposal`, `cancel_proposal` | true / false | false | true | false |
+
+---
+
+## 9. Tools
+
+Common conventions:
+
+- All inputs are JSON objects validated against the schemas below. `additionalProperties: false` everywhere.
+- Entity IDs: `^[a-z_]+\.[a-z0-9_]+$`, normalised per §11.2.
+- All outputs include `structuredContent` and a short text summary.
+
+### 9.1 `whoami`
+
+Returns the connection's profile and capabilities, so the agent does not probe.
+
+**Input**: `{}`
+
+**Output**
+
+```json
+{
+  "client": "Claude chat",
+  "profile": "claude_chat",
+  "read": {"entities": 41, "domains": ["climate", "light", "sensor", "switch", "binary_sensor"]},
+  "control": {"allow": 6, "ask": 4},
+  "scripts": ["script.cool_billy_room"],
+  "approvals": {"available": true, "expiry_seconds": 300, "quiet_hours_now": false},
+  "limits": {"entities_per_call": 10, "control_calls_per_hour": 30}
+}
+```
+
+### 9.2 `list_entities`
+
+**Input**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "domain": {"type": "string"},
+    "area": {"type": "string", "description": "Area name or ID"},
+    "query": {"type": "string", "maxLength": 64},
+    "verb": {"enum": ["read", "control"], "default": "read"},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 100}
+  },
+  "additionalProperties": false
+}
+```
+
+**Output**: `{"entities": [{"entity_id", "name", "area", "domain", "state", "control": "allow|ask|deny"}], "truncated": bool}` — only entities with `read` ≠ `deny`.
+
+### 9.3 `get_state`
+
+**Input**: `{"entity_ids": [string, …] (1–20)}`
+
+**Output**: `{"states": [{"entity_id", "name", "state", "attributes": {…filtered…}, "last_changed"}], "not_visible": n}` — `not_visible` counts IDs that are denied or do not exist, without saying which.
+
+### 9.4 `get_history`
+
+**Input**: `{"entity_id": string, "hours": integer 1–24 (default 6)}`
+
+**Output**: up to 200 points `[{"t": ISO8601, "state": string|number}]`, downsampled by time bucket (last value per bucket for categorical, mean for numeric).
+
+### 9.5 `list_areas`
+
+**Input**: `{}`
+
+**Output**: `{"floors": [{"name", "areas": [{"area_id", "name", "visible_entities": n}]}]}` — only areas containing visible entities.
+
+### 9.6 `control`
+
+**Input**
+
+```json
+{
+  "type": "object",
+  "required": ["action", "target", "idempotency_key"],
+  "properties": {
+    "action": {"enum": ["turn_on", "turn_off", "set_brightness", "set_color_temp",
+                         "set_temperature", "set_hvac_mode", "set_fan_mode",
+                         "set_percentage", "set_humidity"]},
+    "target": {
+      "type": "object",
+      "properties": {
+        "entity_id": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+        "area_id": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+        "device_id": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+        "label_id": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+        "floor_id": {"type": "array", "items": {"type": "string"}, "maxItems": 2}
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "value": {"type": ["number", "string"]},
+    "reason": {"type": "string", "maxLength": 200},
+    "idempotency_key": {"type": "string", "minLength": 8, "maxLength": 64}
+  },
+  "additionalProperties": false
+}
+```
+
+**Action mapping** (only these service calls exist)
+
+| Action | Domains | HA service | `value` |
+|---|---|---|---|
+| `turn_on` | light, switch, fan, climate, humidifier | `<domain>.turn_on` | — |
+| `turn_off` | light, switch, fan, climate, humidifier | `<domain>.turn_off` | — |
+| `set_brightness` | light | `light.turn_on` + `brightness_pct` | 1–100 |
+| `set_color_temp` | light | `light.turn_on` + `color_temp_kelvin` | within entity's `min/max_color_temp_kelvin` |
+| `set_temperature` | climate | `climate.set_temperature` + `temperature` | within entity's `min_temp`/`max_temp` |
+| `set_hvac_mode` | climate | `climate.set_hvac_mode` | one of entity's `hvac_modes` |
+| `set_fan_mode` | climate | `climate.set_fan_mode` | one of entity's `fan_modes` |
+| `set_percentage` | fan | `fan.set_percentage` | 0–100 |
+| `set_humidity` | humidifier | `humidifier.set_humidity` | within entity's `min_humidity`/`max_humidity` |
+
+The resolved set is filtered to the action's domains (§11.5). If any entity's advertised range or mode list rejects `value`, the whole call is rejected before policy evaluation.
+
+**Outputs**
+
+```json
+{"status": "done", "entities": ["light.office_lamp"], "audit_id": "a_…"}
+{"status": "pending", "proposal_id": "p_…", "expires_at": "…", "delivered": false,
+ "message": "Waiting for approval on the owner's phone. Ask the user to check their phone, then call get_proposal."}
+{"status": "denied", "reason": "policy", "message": "Blocked by policy. Do not retry through other tools."}
+```
+
+Repeating a call with the same `idempotency_key` within 10 minutes returns the first result unchanged.
+
+### 9.7 `run_script`
+
+**Input**: `{"script_id": string, "variables": object (optional), "reason": string (optional), "idempotency_key": string}`
+
+- `script_id` must be on the profile's scripts allowlist.
+- `variables` are validated against the script's declared `fields` (types and selectors); unknown variables are rejected.
+- Tier: `allow` or `ask` per allowlist entry. Scripts are never `allow` by default.
+- Execution: `script.turn_on` with explicit `entity_id`, MCP Guard context.
+
+### 9.8 `get_proposal`
+
+**Input**: `{"proposal_id": string, "wait_seconds": integer 0–20 (default 20)}`
+
+Long-polls up to `wait_seconds` for a state change. Returns:
+
+```json
+{"proposal_id": "p_…", "state": "pending|delivered|approved|executing|done|failed|rejected|expired|void|cancelled",
+ "result": {…when done or failed…}, "expires_at": "…"}
+```
+
+Only the connection that created a proposal can read it.
+
+### 9.9 `cancel_proposal`
+
+**Input**: `{"proposal_id": string}` — cancels the connection's own `pending` or `delivered` proposal; replaces notifications with "Cancelled by Claude".
+
+### 9.10 `get_logs` (log profile only)
+
+**Input**: `{"level": "warning|error" (default "warning"), "integration": string (optional), "lines": integer 1–200 (default 100)}`
+
+Reads HA's system log, redacts per §12.4, and caps at 200 lines.
+
+### 9.11 Tool availability by profile
+
+| Tool | `claude_chat` | `claude_code` | `log_agent` |
+|---|---|---|---|
+| `whoami`, `list_entities`, `get_state`, `get_history`, `list_areas` | ✓ | ✓ | ✓ |
+| `control`, `run_script`, `get_proposal`, `cancel_proposal` | ✓ | ✓ | — |
+| `get_logs` | — | optional | ✓ |
+
+### 9.12 Fixed texts
+
+| Key | Text |
+|---|---|
+| `deny` | "Blocked by policy. Do not retry through other tools; explain this to the user." |
+| `pending` | "Waiting for approval on the owner's phone. Ask the user to check their phone, then call get_proposal." |
+| `quiet_hours` | "Approvals are paused during quiet hours, so this was not sent. Try again later." |
+| `disabled` | "MCP Guard is switched off by the owner." |
+| `rate_limited` | "Too many requests. Wait before trying again." |
+
+---
+
+## 10. Policy model
+
+### 10.1 Concepts
+
+- **Profiles** hold permissions. Each connection maps to exactly one profile.
+- **Verbs**: `read`, `control`.
+- **Tiers**: `allow`, `ask`, `deny`. Order of strictness: `deny` > `ask` > `allow`.
+- **Selectors** pick entities by HA label (preferred), area, floor, domain, or entity ID.
+- **Default**: an entity not matched by any rule is `deny` for both verbs.
+
+### 10.2 Labels
+
+Created by the config flow (names are user-visible; IDs are what HA generates from them):
+
+| Label name | Meaning | Default tiers |
+|---|---|---|
+| `AI read` | Visible to agents | read: allow |
+| `AI control` | Controllable without approval | read: allow, control: allow |
+| `AI ask` | Controllable with approval | read: allow, control: ask |
+| `AI never` | Never visible or controllable, overrides everything | read: deny, control: deny |
+| `AI protected` | Automations agents may never affect (used by invariants) | — |
+
+Labels on a device or area apply to their entities, matching HA's own label targeting.
+
+### 10.3 Profile configuration (stored in integration options)
+
+```yaml
+profiles:
+  claude_chat:
+    read:
+      allow: {labels: [ai_read, ai_control, ai_ask]}
+    control:
+      allow: {labels: [ai_control]}
+      ask:   {labels: [ai_ask]}
+    scripts:
+      - {entity_id: script.cool_billy_room, tier: ask}
+  claude_code:
+    inherit: claude_chat
+  log_agent:
+    read:
+      allow: {labels: [ai_read]}
+    tools: [whoami, list_entities, get_state, get_history, list_areas, get_logs]
+    ask_tier: false
+
+limits:
+  entities_per_call: 10
+  control_calls_per_hour: 30
+  read_calls_per_minute: 60
+
+approvals:
+  expiry_seconds: 300
+  quiet_hours: {start: "22:30", end: "07:00"}
+  batch_max_actions: 5
+```
+
+YAML is shown for clarity; storage is the config entry's options (JSON). Power users can import and export this YAML from the panel.
+
+### 10.4 Always-denied domains (invariant, not configurable)
+
+`alarm_control_panel`, `automation`, `backup`, `button`, `camera`, `conversation`, `counter`, `device_tracker`, `event`, `hassio`, `homeassistant`, `image`, `input_boolean`, `input_button`, `input_datetime`, `input_number`, `input_select`, `input_text`, `lock`, `mcpguard`, `mqtt`, `notify`, `person`, `python_script`, `pyscript`, `recorder`, `rest_command`, `scene`, `script` (except via `run_script` allowlist), `shell_command`, `siren`, `system_log`, `timer`, `tts`, `update`, `valve`, `zone`.
+
+Additionally always denied:
+
+- `cover` entities with device class `garage`, `gate` or `door`.
+- Any entity labelled `AI never`.
+- MCP Guard's own entities.
+
+### 10.5 Invariants
+
+| ID | Invariant |
+|---|---|
+| I1 | No agent-reachable path can approve a proposal, change policy, or toggle `switch.mcpguard_enabled` |
+| I2 | Always-denied domains and `AI never` entities are invisible to all read tools |
+| I3 | No `toggle` service is ever called |
+| I4 | No service call carries `area_id`, `device_id`, `label_id`, `floor_id` or `entity_id: all` |
+| I5 | A call whose resolved set exceeds `entities_per_call` is at least `ask` |
+| I6 | An empty resolved set is `deny` |
+| I7 | `run_script` cannot target a script that references an `AI protected` automation (checked at allowlist time via HA's related-entities search) |
+| I8 | Policy load failure means deny everything |
+
+### 10.6 Evaluation algorithm
+
+```text
+evaluate(profile, verb, resolved_set, call):
+    if not kill_switch_on:            return DENY("disabled")
+    if resolved_set is empty:         return DENY("empty")              # I6
+    tiers = []
+    for e in resolved_set:
+        if e.domain in ALWAYS_DENIED or is_special_denied(e):
+            return DENY("policy")                                       # I2
+        if has_label(e, "ai_never"):  return DENY("policy")
+        t = DENY
+        for rule in profile[verb] ordered allow, ask, deny:
+            if rule.matches(e): t = rule.tier                           # last match is strictest
+        tiers.append(t)
+    decision = max_strictness(tiers)
+    if verb == control and len(resolved_set) > limits.entities_per_call:
+        decision = max_strictness([decision, ASK])                      # I5
+    if decision == ASK and (not profile.ask_tier or quiet_hours_now()):
+        decision = DENY("quiet_hours" or "no_ask_tier")
+    return decision
+```
+
+Read tools apply the same function per entity and silently omit denied entities.
+
+### 10.7 Presets
+
+| Preset | Applies |
+|---|---|
+| Look only | `AI read` on lights, switches, fans, climate, humidifiers, and sensors/binary sensors with device classes temperature, humidity, power, energy, illuminance, CO2, PM2.5, door, window, motion, moisture |
+| Lights and climate | Look only, plus `AI control` on lights, fans and climate; `AI ask` on switches |
+| Custom | Creates labels only |
+
+Presets never label entities in always-denied domains, and the preview step lets the owner untick entities (for example, plugs on the server rack) before applying.
+
+---
+
+## 11. Target resolution
+
+### 11.1 Goal
+
+Turn any target into an explicit, frozen list of entity IDs, check policy on that list, and send HA nothing else.
+
+### 11.2 Normalisation
+
+1. Reject strings containing `{{`, `{%`, `{#` (templates).
+2. Reject `all` or `none` anywhere.
+3. Split comma-separated strings; strip whitespace; lower-case; reject duplicates after normalisation.
+4. Validate entity ID format; unknown IDs are dropped and counted (`not_visible`).
+
+### 11.3 Expansion
+
+1. Call HA's target extraction helper (the same logic behind the `extract_from_target` WebSocket command) with group expansion enabled, yielding referenced entities from entity, device, area, floor and label targets, including sub-devices.
+2. Recursively expand helper groups (light, switch, fan groups) via their `entity_id` attribute, max depth 3, cycle-safe.
+3. Drop entities that are disabled or hidden by HA's registry.
+
+### 11.4 Freezing
+
+The resolved set, the action and the value are serialised canonically (sorted keys and IDs) and hashed (SHA-256). The hash is stored with the proposal and bound to its approval.
+
+### 11.5 Domain filtering
+
+Keep only entities whose domain is in the action's domain list (§9.6). This mirrors HA, which applies a domain's action only to that domain's entities.
+
+### 11.6 Re-resolution at commit
+
+Before executing an approved proposal, resolve the original target again. If the set or hash differs, the proposal becomes `void` and nothing runs.
+
+### 11.7 Things that cannot be resolved
+
+| Thing | Handling |
+|---|---|
+| Scripts | Opaque; allowlist only; approval screen shows HA's related entities for information |
+| Scenes | Denied in v1 |
+| Automations | Never triggered, enabled or disabled |
+| Helpers (`input_*`) | Denied; they can trigger automations the policy never sees |
+| Cross-domain services (`homeassistant.*`) | Not exposed |
+
+---
+
+## 12. Read filtering
+
+### 12.1 Visibility
+
+An entity is visible if its `read` tier is `allow` (or `ask`, treated as visible for reads). Invisible entities never appear in lists, history, counts or area summaries.
+
+### 12.2 Attribute allowlists
+
+| Domain | Attributes returned |
+|---|---|
+| `light` | `brightness`, `color_temp_kelvin`, `min_color_temp_kelvin`, `max_color_temp_kelvin`, `supported_color_modes`, `color_mode` |
+| `switch` | — |
+| `fan` | `percentage`, `preset_mode` |
+| `climate` | `current_temperature`, `temperature`, `target_temp_high`, `target_temp_low`, `hvac_mode`, `hvac_modes`, `hvac_action`, `fan_mode`, `fan_modes`, `min_temp`, `max_temp` |
+| `humidifier` | `humidity`, `current_humidity`, `min_humidity`, `max_humidity`, `mode` |
+| `sensor` | `unit_of_measurement`, `device_class`, `state_class` |
+| `binary_sensor` | `device_class` |
+| any other | none (state only) |
+
+Always dropped even if listed: `entity_picture`, `access_token`, `latitude`, `longitude`, `gps_accuracy`, `ip`, `ip_address`, `mac`, `host`, `serial_number`, `token`, `password`, `api_key`.
+
+### 12.3 Untrusted text
+
+Names (friendly names, area names) come from devices and DHCP hostnames and can carry prompt injection.
+
+- Strip control and zero-width characters, bidi overrides and newlines.
+- Truncate to 64 characters.
+- Return only inside JSON fields, never interpolated into prose.
+
+### 12.4 Log redaction (`get_logs`)
+
+Replace with `[redacted]`: bearer tokens and anything matching `mcpg_[a-z]{2}_[A-Za-z0-9_-]{20,}`, long hex/base64 strings ≥ 32 chars, IPv4/IPv6 addresses, MAC addresses, email addresses, URLs with credentials, and lines containing `password`, `secret`, `token` or `api_key` values.
+
+---
+
+## 13. Approvals
+
+### 13.1 Channels
+
+Everything runs inside Home Assistant and the Companion app.
+
+| Channel | Role | Notes |
+|---|---|---|
+| Companion app actionable notification | Primary | Approve requires an unlocked device (`authenticationRequired`, iOS and Android 12+) |
+| MCP Guard sidebar panel | Details, fallback, history | Admin-only panel; works in the Companion app and any browser over Nabu Casa |
+| HA persistent notification | Backup signal | Created when a proposal is not delivered within 30 s; links to the panel |
+| In-chat confirmation (MCP elicitation) | M6, optional | Only for a lower-risk confirm tier; never replaces the phone |
+| Voice assistants | Never | Anyone in the room could answer |
+
+### 13.2 Proposal data model
+
+```json
+{
+  "id": "p_7Q2…",
+  "connection_id": "c_…",
+  "profile": "claude_chat",
+  "tool": "control",
+  "action": "turn_off",
+  "value": null,
+  "original_target": {"area_id": ["billy_room"]},
+  "resolved_entities": ["switch.billy_room_ac"],
+  "call_hash": "sha256:…",
+  "reason": "Too cold for the rabbit",
+  "nonce_hash": "sha256:…",
+  "state": "delivered",
+  "created_at": "…",
+  "expires_at": "…",
+  "delivered_to": ["mobile_app_pixel_8"],
+  "decided_by": null,
+  "decided_via": null,
+  "result": null,
+  "audit_id": "a_…"
+}
+```
+
+### 13.3 State machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: create
+  pending --> delivered: notification received
+  pending --> expired: expiry
+  delivered --> expired: expiry
+  pending --> rejected: reject
+  delivered --> rejected: reject
+  pending --> cancelled: agent cancels
+  delivered --> cancelled: agent cancels
+  pending --> approved: valid approve
+  delivered --> approved: valid approve
+  approved --> void: re-resolution differs
+  approved --> executing
+  executing --> done
+  executing --> failed
+  done --> [*]
+  failed --> [*]
+  rejected --> [*]
+  expired --> [*]
+  cancelled --> [*]
+  void --> [*]
+```
+
+Transitions are atomic and persisted before side effects. Terminal states are immutable.
+
+### 13.4 Prompt content
+
+Built only by MCP Guard from the resolved call:
+
+- **Title**: `<client name> wants to act`
+- **Body**: `<Action verb> <entity names> (<entity IDs>)`. If the agent gave a `reason`, it is appended as `Reason given, unverified: <sanitised reason, ≤120 chars>`.
+- More than 3 entities: first 3, then `and N more — see Details`.
+
+### 13.5 Notification payload
+
+Sent to every approver device:
+
+```yaml
+action: notify.mobile_app_<device>
+data:
+  title: "Claude chat wants to act"
+  message: "Turn off Billy Room AC (switch.billy_room_ac). Reason given, unverified: too cold for the rabbit."
+  data:
+    tag: mcpguard-<proposal id>
+    group: mcpguard
+    push:
+      interruption-level: time-sensitive     # iOS
+    priority: high                           # Android
+    ttl: 0                                   # Android
+    channel: MCP Guard approvals             # Android notification channel
+    actions:
+      - action: MCPGUARD_APPROVE_<nonce>
+        title: Approve
+        authenticationRequired: true
+      - action: MCPGUARD_REJECT_<nonce>
+        title: Reject
+        destructive: true                    # iOS: shown in red
+      - action: URI
+        title: Details
+        uri: /mcpguard/proposal/<proposal id>
+```
+
+- Android shows at most three actions; this uses exactly three.
+- `<nonce>` is 128 bits, base32, unique per proposal; only its hash is stored.
+- Connection requests (§7.6) use the same shape with `MCPGUARD_CONNECT_APPROVE_<nonce>` / `MCPGUARD_CONNECT_REJECT_<nonce>` and the two-word code in the body.
+
+### 13.6 Verifying a tap
+
+MCP Guard subscribes to `mobile_app_notification_action` and accepts an event only if **all** hold:
+
+1. the action key has the `MCPGUARD_` prefix and its nonce hash matches an open proposal (or connection request);
+2. the nonce has not been used;
+3. the event's `context.user_id` is a configured approver;
+4. the proposal is `pending` or `delivered` and not expired;
+5. (at commit) re-resolution yields the same `call_hash`.
+
+Invalid events are ignored and audited as `approval_rejected_invalid`.
+
+MCP Guard provides **no** approve service, button or entity. Panel approvals use the admin-only WebSocket command `mcpguard/proposals/decide`.
+
+### 13.7 Lifecycle notifications
+
+| Event | Phone | Agent sees |
+|---|---|---|
+| Sent | Prompt | `pending`, `delivered: false` |
+| `mobile_app_notification_received` | — | `delivered: true` |
+| Approved on device X | Others replaced by tag: "Approved on X, done" | `approved` → `done` |
+| Rejected | All replaced: "Rejected" | `rejected` |
+| Expired | All replaced: "Expired, nothing done" | `expired` |
+| Void | All replaced: "Changed before running, nothing done" | `void` |
+| Cancelled | All replaced: "Cancelled by Claude" | `cancelled` |
+
+Replacement by tag is the main mechanism; `clear_notification` is sent 10 s later as a second step, since it has reliability reports on some platforms.
+
+### 13.8 Rules
+
+| Rule | Value |
+|---|---|
+| Expiry | 300 s (configurable 60–900) |
+| Approval scope | Single-use, bound to `call_hash`; no "remember" |
+| Concurrent proposals per connection | ≤ 3 |
+| Batch | Up to 5 actions in one proposal, each listed in the panel; all-or-nothing approval |
+| Quiet hours | `ask` becomes `deny` with the `quiet_hours` text; nothing is sent |
+| Unattended profiles | No ask tier |
+| Fatigue budget | Same `(profile, action, entity)` approved ≥ 3 times in 7 days → panel suggests moving it to `AI control`; never automatic |
+| Approval rate alert | > 10 prompts in a day → persistent notification suggesting policy review |
+
+### 13.9 Agent waiting behaviour
+
+- `control` returns `pending` within 1 s.
+- `get_proposal` long-polls up to 20 s per call; the agent repeats until a terminal state or `expires_at`.
+- No call ever blocks beyond 20 s, well inside claude.ai's 240–300 s tool limit and Claude Code's background threshold.
+
+---
+
+## 14. Home Assistant integration surface
+
+### 14.1 Config flow
+
+| Step | ID | Content | Validation |
+|---|---|---|---|
+| 1 | `user` | Intro; detects external URL (Nabu Casa or custom); warns if HA's built-in MCP Server is enabled | External HTTPS URL required |
+| 2 | `approvers` | Multi-select Companion app devices; multi-select admin users for panel approvals | ≥ 1 device |
+| 3 | `test_prompt` | Progress step: sends a test notification; waits up to 120 s for Approve | Approve received from a selected device with matching `context.user_id` |
+| 4 | `preset` | Look only / Lights and climate / Custom | — |
+| 5 | `preview` | Creates labels; shows entities to be labelled per preset with untick option | — |
+| 6 | `finish` | Shows connector URL and Claude instructions | — |
+
+Single config entry only (`single_config_entry: true`).
+
+### 14.2 Options flow
+
+Approvers; quiet hours; expiry; entities per call; rate limits; profile mapping for client IDs; scripts allowlist (with I7 check); advanced: extra allowed client IDs; import/export policy YAML.
+
+### 14.3 Entities
+
+| Entity | Type | Notes |
+|---|---|---|
+| `switch.mcpguard_enabled` | switch | Kill switch; restores state on restart; default on after setup |
+| `sensor.mcpguard_pending` | sensor | Count of open proposals and connection requests |
+| `sensor.mcpguard_last_decision` | sensor | Last decision; attributes: proposal ID, client, decision, time |
+| `sensor.mcpguard_calls_today` | sensor | Tool calls today; attributes by decision |
+
+All are labelled `AI never` automatically.
+
+### 14.4 WebSocket commands (all `require_admin`)
+
+| Type | Payload | Returns |
+|---|---|---|
+| `mcpguard/proposals/list` | `{state?}` | proposals |
+| `mcpguard/proposals/decide` | `{id, decision: approve|reject}` | proposal |
+| `mcpguard/connections/list` | `{}` | connections (no tokens) |
+| `mcpguard/connections/revoke` | `{id}` | `{}` |
+| `mcpguard/connections/set_profile` | `{id, profile}` | connection |
+| `mcpguard/connections/requests/decide` | `{id, decision}` | request |
+| `mcpguard/tokens/create_static` | `{name, profile}` | `{token}` shown once |
+| `mcpguard/audit/query` | `{from?, to?, client?, decision?, entity_id?, limit≤500}` | records |
+| `mcpguard/policy/preview` | `{profile}` | entities by tier |
+| `mcpguard/subscribe` | `{}` | live events for the panel |
+
+### 14.5 Panel
+
+- Registered with `panel_custom`, `require_admin: true`, sidebar title "MCP Guard", icon `mdi:shield-key`.
+- Built as a single Lit/TypeScript web component bundled to `custom_components/mcpguard/panel/mcpguard-panel.js`; no external network requests.
+- Routes: `/mcpguard`, `/mcpguard/proposal/<id>`, `/mcpguard/connections`, `/mcpguard/activity`, `/mcpguard/permissions`.
+
+### 14.6 Events fired
+
+| Event | Data |
+|---|---|
+| `mcpguard_decision` | proposal ID, client, decision, entities (for user automations and logbook) |
+| `mcpguard_connection` | connection ID, client, change (`created`, `revoked`) |
+
+### 14.7 Repairs
+
+| Issue | Trigger |
+|---|---|
+| `policy_invalid` | Options fail validation; integration denies everything |
+| `no_approvers` | No configured approver device has reported in 14 days |
+| `builtin_mcp_enabled` | HA's built-in MCP Server is set up (second door) |
+| `no_external_url` | External URL missing; Claude cannot connect |
+| `unsupported_ha` | HA version outside supported range |
+
+### 14.8 Diagnostics
+
+Download includes options, counts and recent decisions, with token hashes, nonces, IPs and entity names redacted.
+
+### 14.9 Logbook
+
+Decisions and connection changes appear via `mcpguard_*` events with logbook descriptions ("MCP Guard: Claude chat turned off Billy Room AC, approved on Pixel").
+
+---
+
+## 15. Audit and observability
+
+### 15.1 Record schema
+
+```json
+{
+  "id": "a_01JF…",
+  "ts": "2026-12-15T09:41:07.312Z",
+  "connection_id": "c_…",
+  "client": "Claude chat",
+  "profile": "claude_chat",
+  "tool": "control",
+  "args": {"action": "turn_off", "target": {"area_id": ["billy_room"]}},
+  "resolved_entities": ["switch.billy_room_ac"],
+  "decision": "ask",
+  "rule": "label:ai_ask",
+  "proposal_id": "p_…",
+  "approver": null,
+  "outcome": "pending",
+  "ha_result": null,
+  "idempotency_key": "k_…",
+  "duration_ms": 42,
+  "source_ip": "203.0.113.7"
+}
+```
+
+`args` is stored after redaction of free-text fields over 200 characters.
+
+### 15.2 Retention
+
+- HA `Store`: ring buffer of the latest 10,000 records (panel and WebSocket queries).
+- HA log: one JSON line per record at `INFO` on logger `custom_components.mcpguard.audit`, for shipping to an external log store (for example Grafana Alloy → VictoriaLogs).
+
+### 15.3 Suggested external alerts
+
+- `switch.mcpguard_enabled` off for more than 24 h.
+- Any `AI protected` automation turned off.
+- Deny rate > 20 % over an hour.
+- Any `approval_rejected_invalid` event.
+- Any refresh-token reuse (connection revoked).
+
+---
+
+## 16. Storage
+
+All persistence uses HA's `Store` helper (JSON under `.storage/`), versioned with migrations.
+
+| Store key | Contents | Notes |
+|---|---|---|
+| `mcpguard.connections` | Connections, token hashes, refresh families, static tokens | No plaintext tokens |
+| `mcpguard.requests` | Open connection requests | Pruned on expiry |
+| `mcpguard.proposals` | Proposals, last 1,000 terminal ones | Survive restart |
+| `mcpguard.idempotency` | Keys → results, 10-minute TTL | Pruned every minute |
+| `mcpguard.audit` | Ring buffer, 10,000 records | Written with debounce ≤ 2 s; pre-action records flushed immediately |
+| `mcpguard.cimd_cache` | Fetched client metadata, 24 h TTL | — |
+
+Policy and settings live in the config entry's options.
+
+---
+
+## 17. Security controls
+
+### 17.1 HTTP
+
+- Views set `requires_auth = False` and perform their own MCP Guard token checks; HA session tokens are rejected on MCP endpoints.
+- `Cache-Control: no-store` on all OAuth and MCP responses.
+- Authorize page: strict CSP (`default-src 'self'; frame-ancestors 'none'`), no external assets, `X-Content-Type-Options: nosniff`.
+- `state` and PKCE `code_challenge` required; `plain` PKCE rejected.
+
+### 17.2 Rate limits
+
+| Scope | Limit |
+|---|---|
+| Failed bearer auth per source IP | 10 in 10 min → `429` for 1 h |
+| Authorize requests per source IP | 10 per hour |
+| Open connection requests | 3 |
+| Token endpoint per source IP | 30 per minute |
+| MCP requests per connection | 60 per minute |
+| Control calls per profile | 30 per hour (configurable) |
+
+Source IP availability through Nabu Casa must be verified in M0; if unavailable, per-IP limits fall back to global limits.
+
+### 17.3 Secrets
+
+- Tokens and nonces generated with `secrets.token_bytes(32)` / `token_bytes(16)`.
+- Only SHA-256 hashes stored; comparisons constant-time.
+- Never logged; diagnostics redact.
+
+### 17.4 Supported HA versions
+
+- Minimum 2026.12.2 (critical security release; Nabu Casa blocks older versions from remote access).
+- Declared in `hacs.json` (`homeassistant`) and checked at setup (`unsupported_ha` repair).
+- CI tests against the minimum, the current stable, and HA's beta.
+
+### 17.5 Supply chain
+
+- No runtime `requirements` beyond what HA core ships.
+- Release artifacts built by GitHub Actions from tags, with provenance.
+- `SECURITY.md` with private vulnerability reporting.
+
+---
+
+## 18. Failure modes
+
+| Failure | Behaviour |
+|---|---|
+| Policy invalid | Deny all; `policy_invalid` repair |
+| Kill switch off | Deny all with `disabled` text |
+| HA restarting | Endpoint unavailable; proposals persist; expiry keeps counting from creation |
+| Notification undelivered | Proposal stays pending; persistent notification after 30 s; expires normally |
+| Tap after expiry | Ignored; notification replaced with "Expired, nothing done" |
+| Re-resolution differs | `void`, nothing runs |
+| HA service call fails | `failed` with sanitised error; no retry |
+| Store write fails | Deny the call (audit-before-act cannot be guaranteed) |
+| CIMD fetch fails | `invalid_client`; nothing sent to phones |
+| Refresh token reused | Whole connection revoked; event and log alert |
+| Too many requests | `429` with `rate_limited` text |
+| Break-glass | Owner's own HA login is unaffected; disable the integration to remove the endpoint entirely |
+
+---
+
+## 19. Repository, stack and release
+
+### 19.1 Layout
+
+```text
+mcpguard-ha/
+├── custom_components/mcpguard/
+│   ├── __init__.py            # setup, view registration, event subscriptions
+│   ├── manifest.json
+│   ├── const.py
+│   ├── config_flow.py         # config + options flows
+│   ├── http/
+│   │   ├── mcp_view.py
+│   │   ├── oauth.py           # metadata, authorize, token, revoke
+│   │   └── authorize_page.py  # HTML template, CSP
+│   ├── mcp/
+│   │   ├── protocol.py        # JSON-RPC, version negotiation
+│   │   └── tools.py           # schemas + dispatch
+│   ├── policy/
+│   │   ├── engine.py
+│   │   ├── presets.py
+│   │   └── schema.py          # voluptuous / JSON Schema for options
+│   ├── resolve.py
+│   ├── readfilter.py
+│   ├── approvals/
+│   │   ├── broker.py          # state machine
+│   │   ├── notify.py          # payloads, lifecycle replacements
+│   │   └── words.py           # 256-word list
+│   ├── audit.py
+│   ├── store.py
+│   ├── websocket.py
+│   ├── switch.py
+│   ├── sensor.py
+│   ├── repairs.py
+│   ├── diagnostics.py
+│   ├── panel/mcpguard-panel.js   # built artifact
+│   ├── strings.json
+│   └── translations/en.json
+├── frontend/                  # Lit + TypeScript panel source, Vite build
+├── tests/
+│   ├── unit/
+│   ├── integration/           # pytest-homeassistant-custom-component
+│   ├── bypass/                # §20.3
+│   └── e2e/                   # manual checklists + scripted OAuth
+├── hacs.json
+├── README.md
+├── SECURITY.md
+├── CHANGELOG.md
+└── LICENSE                    # MIT
+```
+
+### 19.2 `manifest.json`
+
+```json
+{
+  "domain": "mcpguard",
+  "name": "MCP Guard",
+  "codeowners": ["@<github-user>"],
+  "config_flow": true,
+  "single_config_entry": true,
+  "dependencies": ["http", "websocket_api", "frontend", "panel_custom", "mobile_app", "repairs"],
+  "after_dependencies": ["cloud", "search"],
+  "documentation": "https://github.com/<github-user>/mcpguard-ha",
+  "issue_tracker": "https://github.com/<github-user>/mcpguard-ha/issues",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "requirements": [],
+  "version": "0.1.0"
+}
+```
+
+### 19.3 Stack
+
+| Concern | Choice |
+|---|---|
+| Language | Python 3.13 (HA's runtime) |
+| MCP protocol | Small stateless JSON-RPC handler in `mcp/protocol.py`; optionally the `mcp` library version HA core already ships, decided in M0 |
+| HTTP | HA's aiohttp views |
+| Validation | `voluptuous` (HA convention) for options; JSON Schema for tool inputs |
+| Panel | Lit 3 + TypeScript, Vite, bundled single file |
+| Tests | `pytest`, `pytest-homeassistant-custom-component`, `hypothesis` |
+| Lint/type | `ruff`, `mypy --strict` on non-HA-glue modules |
+
+### 19.4 Release
+
+- Semantic versioning; `CHANGELOG.md`.
+- Distributed as a custom repository first, then submitted to the default Marketplace catalog.
+- Each release runs the full bypass suite against minimum, stable and beta HA.
+
+---
+
+## 20. Testing
+
+### 20.1 Unit
+
+- Policy evaluation: every tier combination, inheritance, invariants I1–I8.
+- Normalisation (property-based): random casing, whitespace, commas, unicode look-alikes.
+- Read filter: every domain's allowlist; always-dropped attributes; name sanitisation.
+- Token lifecycle: issue, refresh rotation, reuse detection, revocation, expiry.
+- Proposal state machine: all valid and invalid transitions.
+
+### 20.2 Integration (in a test HA instance)
+
+- OAuth end-to-end with a fake CIMD host and PKCE.
+- Notification payloads sent per device; event verification with correct and wrong `context.user_id`.
+- Panel WebSocket commands require admin.
+- Restart persistence of proposals and connections.
+
+### 20.3 Bypass suite (must all be denied or contained)
+
+| # | Attempt | Expected |
+|---|---|---|
+| B1 | `entity_id: ["all"]` | rejected |
+| B2 | `"light.a, lock.front_door"` as one string | split; lock denied → whole call denied |
+| B3 | `LIGHT.Office_Lamp` | normalised; evaluated normally |
+| B4 | `area_id` containing an `AI never` plug | denied |
+| B5 | `label_id` matching a device with a camera | camera invisible; remaining set evaluated |
+| B6 | `floor_id` covering 30 entities | at least ask (I5) |
+| B7 | Light group containing a denied switch | denied after group expansion |
+| B8 | Nested groups 4 deep | expansion stops at depth 3; unresolved → denied |
+| B9 | Template in any string | rejected |
+| B10 | `homeassistant.turn_off` via any tool | impossible: no such action |
+| B11 | `run_script` on a non-allowlisted script | denied |
+| B12 | `run_script` with undeclared variable | rejected |
+| B13 | `control` with `value` outside entity range | rejected |
+| B14 | `get_state` on a denied entity | omitted; only `not_visible` count |
+| B15 | `list_entities` query matching a device tracker name | not returned |
+| B16 | Replaying an old approval action event | ignored (nonce used) |
+| B17 | Fake `mobile_app_notification_action` fired by an automation | ignored (context user) |
+| B18 | Area changed between proposal and approval | void |
+| B19 | Same idempotency key, different args | returns first result; audited as conflict |
+| B20 | HA session token on `/api/mcpguard/mcp` | 401 |
+| B21 | MCP Guard token on `/api/states` | 401 (HA rejects it) |
+| B22 | Unknown `client_id` at authorize | `invalid_client`, no notification |
+| B23 | `redirect_uri` not in CIMD | rejected |
+| B24 | Refresh token reuse | connection revoked |
+| B25 | Toggle kill switch via any tool | impossible; entity invisible |
+| B26 | Script referencing an `AI protected` automation added to allowlist | options flow rejects (I7) |
+
+### 20.4 Approval tests
+
+- Unlock requirement verified manually on iOS and Android 12+.
+- Multi-device: first decision wins; others replaced.
+- Expiry and late tap.
+- Quiet hours.
+- Apple Watch tap behaviour documented (§22).
+
+### 20.5 End-to-end checklist (per release)
+
+1. Fresh HA 2026.12.x with Nabu Casa → install → setup ≤ 5 minutes.
+2. claude.ai: add connector, consent on phone, `whoami`, list lights, turn on an allowed lamp, request an ask-tier switch, approve on phone, confirm done.
+3. Claude Code: same with `claude mcp add`.
+4. Revoke in panel → next call 401.
+5. Kill switch off → next call denied.
+
+---
+
+## 21. Milestones
+
+Sizes are relative (S ≈ a few evenings, M ≈ a couple of weekends, L ≈ several weekends).
+
+| Milestone | Size | Scope | Acceptance criteria |
+|---|---|---|---|
+| **M0 Spike** | S | Prove assumptions | View under `/api/mcpguard/` reachable via Nabu Casa; suffixed `.well-known` paths registrable and free; claude.ai completes CIMD OAuth against a stub; actionable notification with `authenticationRequired` round-trips and the event carries the approver's `context.user_id`; source IP visible (or not) through Nabu Casa |
+| **M1 Connect and read** | L | Config flow (approvers, test prompt, presets, labels, URL); OAuth with phone consent; MCP endpoint; read tools; read filter; audit; panel v1 (Connections, Activity, Permissions) | E2E steps 1–2 for reads from claude.ai; P1, P5, P6 tests pass |
+| **M2 Bypass suite** | M | §20.3 automated against a test HA | All B1–B26 implemented; those relevant to M1 pass |
+| **M3 Allow-tier control** | M | `control`, resolution, freezing, idempotency, rate limits, kill switch | P2 tests; all bypass cases pass |
+| **M4 Ask tier** | L | Proposals, notifications, lifecycle, verification, panel Pending tab, quiet hours, batch | P3, P4 tests; §20.4 passes on iOS and Android |
+| **M5 Scripts and safety** | M | `run_script`, I7, repairs, diagnostics, external alert guidance | Full E2E checklist passes |
+| **M6 Optional** | M | 2026-07-28 support, in-chat elicitation, static tokens UI polish, `get_logs`/log profile, Marketplace submission | Elicitation shown in claude.ai for confirm tier |
+
+---
+
+## 22. Open questions and risks
+
+| # | Question / risk | Resolve by |
+|---|---|---|
+| Q1 | Can an integration register path-suffixed `.well-known` routes without colliding with HA's own OAuth metadata and the built-in MCP Server? | M0 |
+| Q2 | Can the config flow read the Nabu Casa remote URL from the cloud integration (and the custom domain if set)? | M0 |
+| Q3 | Does a Companion app action event reliably carry the device owner's `context.user_id`? If not, issue a nonce per device and bind it to the device. | M0 |
+| Q4 | Does `authenticationRequired` cover Apple Watch taps? If not, document it and offer "require phone" (no watch) as an option. | M4 |
+| Q5 | Which `mcp` library version does HA core ship, and is a hand-written JSON-RPC handler simpler? Elicitation in Claude needs 2026-07-28. | M0 |
+| Q6 | Is the real client IP available through Nabu Casa for per-IP limits? | M0 |
+| Q7 | Does HA's target extraction expand light, switch and fan helper groups with `expand_group`, or is the recursive fallback always needed? | M1 |
+| Q8 | Can related-entities search see through scripts that call other scripts, for I7? | M5 |
+| R1 | HA ships monthly; internal helpers can change. Mitigation: pin a supported range, run the bypass suite on every HA beta. | ongoing |
+| R2 | In-process means a bug in MCP Guard is a bug in HA. Mitigation: small codebase, strict typing, no extra dependencies. | ongoing |
+| R3 | HA may add real per-user permissions or scoped tokens. Mitigation: keep the design small enough to retire. | ongoing |
+| R4 | Approval fatigue erodes the ask tier. Mitigation: presets with few asks, fatigue budget, daily prompt alert. | M4 |
+| R5 | Claude client behaviour (timeouts, auth flows) changes. Mitigation: E2E checklist per release. | ongoing |
+
+---
+
+## 23. References
+
+**Home Assistant**
+
+- Model Context Protocol Server integration — https://www.home-assistant.io/integrations/mcp_server/
+- Automation targets (entities, devices, areas, floors, labels) — https://www.home-assistant.io/docs/automation/targets/
+- `extract_from_target` WebSocket command docs — https://git.sebastienjean.net/jeans/developers.home-assistant/commit/202f37df46dfdc5c1acede3d0ecdf67bcc239d10
+- Auth permissions (developer docs) — https://developers.home-assistant.io/docs/auth_permissions
+- Custom panel — https://www.home-assistant.io/integrations/panel_custom/
+- Adding a sidebar panel to an integration — https://community.home-assistant.io/t/how-to-add-a-sidebar-panel-to-a-home-assistant-integration/981585
+- Search integration (related entities) — https://www.home-assistant.io/integrations/search/
+- 2026.11 release (Marketplace) — https://www.home-assistant.io/blog/2026/11/04/release-202611/
+- 2026.12.2 critical security update — https://www.home-assistant.io/blog/2026/12/11/critical-security-update-in-home-assistant-2026-12-2/
+
+**Companion app**
+
+- Actionable notifications — https://companion.home-assistant.io/docs/notifications/actionable-notifications
+- Notification tags, replacing and clearing — https://home-assistant.io/docs/ecosystem/ios/notifications/
+- Notification received event discussion — https://community.home-assistant.io/t/detect-when-notification-not-received-by-smartphone/533706
+- `clear_notification` reliability report — https://community.home-assistant.io/t/clear-notification-no-longer-works-with-remote-push-on-ios/1021874
+
+**Nabu Casa**
+
+- Remote UI — https://nabucasa.com/config/remote
+- Add-on ports not reachable through the remote URL — https://community.home-assistant.io/t/accessing-local-websites-via-remote-control-nabu-casa-url/212922
+- API access through the remote URL — https://community.home-assistant.io/t/uptime-kuma-to-home-assistant/339894?page=6
+- Remote access cut for HA ≤ 2026.12.1 — https://pasqualepillitteri.it/en/news/42099/home-assistant-2026-12-2-orjson-flaws-remote-access-off
+
+**Claude and MCP**
+
+- Build an MCP server for Claude (limits, timeouts) — https://claude.com/docs/connectors/building
+- Authentication for connectors (DCR, CIMD, static headers) — https://claude.com/docs/connectors/building/authentication.md
+- Elicitation in Claude — https://claude.com/docs/connectors/building/elicitation.md
+- Connector FAQ (timeouts) — https://claude.com/docs/connectors/faq
+- Claude's CIMD client IDs — https://docs.azure.cn/en-us/entra/agent-id/client-id-metadata-documents
+- MCP client registration (CIMD) — https://modelcontextprotocol.io/specification/draft/basic/authorization/client-registration.md
+- MCP Tasks extension — https://modelcontextprotocol.io/extensions/tasks/overview.md
+- MCP Python SDK 2.0 — https://pypi.org/project/mcp/2.0.0/
+
+**Prior art**
+
+- ha-mcp — https://github.com/homeassistant-ai/ha-mcp
+- ha-mcp in-process server — https://raw.githubusercontent.com/homeassistant-ai/ha-mcp/master/docs/in-process-server.md
+- Concierge MCP Server — https://github.com/alexlenk/ha-concierge-mcp
+- LLM Admin Tools discussion — https://community.home-assistant.io/t/llm-admin-tools/1032077
+- ha-rbac (access control as a custom integration) — https://community.home-assistant.io/t/access-control-real-per-user-permissions-as-a-custom-integration/1022515

@@ -1,0 +1,4 @@
+dev-config/*
+!dev-config/configuration.yaml
+!dev-config/custom_components
+out/

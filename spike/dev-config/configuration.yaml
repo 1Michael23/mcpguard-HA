@@ -1,0 +1,19 @@
+# Local dev HA for the M0 spike. Only in-process checks are meaningful here
+# (route precedence C2/C3, ban behaviour C6, OAuth stub mechanics).
+default_config:
+
+http:
+  server_port: 8123
+  ip_ban_enabled: true
+  login_attempts_threshold: 5   # strict on purpose: C6 must not trip it
+
+logger:
+  default: warning
+  logs:
+    custom_components.mcpguard_spike: info
+
+mcpguard_spike:
+  approver_devices: []          # no phones locally; use the decide service
+  metadata_mode: well_known
+  access_token_ttl: 120
+  base_url: http://127.0.0.1:8123
