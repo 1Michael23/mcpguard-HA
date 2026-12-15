@@ -1,0 +1,176 @@
+"""MCP Guard: a permission and approval gateway between AI agents and Home Assistant."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+import logging
+
+from aiohttp.test_utils import make_mocked_request
+
+from homeassistant.auth.const import GROUP_ID_USER
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, Platform
+from homeassistant.core import Event, HomeAssistant
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.typing import ConfigType
+
+from . import websocket
+from .approvals.broker import Broker
+from .audit import AuditLog
+from .const import CONF_APPROVER_DEVICES, CONF_PANEL_APPROVERS, DOMAIN, NAME, PRM_WELL_KNOWN
+from .http import mcp_view, oauth
+from .policy.schema import PolicyError, parse_policy
+from .runtime import RateLimiter, Runtime
+from .store import TokenStore
+
+_LOGGER = logging.getLogger(__name__)
+
+PLATFORMS = [Platform.SWITCH]
+VIEWS_REGISTERED = f"{DOMAIN}_views"
+CONF_SYSTEM_USER = "system_user_id"
+
+type McpGuardConfigEntry = ConfigEntry[Runtime]
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    websocket.async_register(hass)
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> bool:
+    await _ensure_system_user(hass, entry)
+
+    try:
+        policy, policy_error = parse_policy(dict(entry.options)), None
+        ir.async_delete_issue(hass, DOMAIN, "policy_invalid")
+    except PolicyError as err:
+        policy, policy_error = None, str(err)
+        _LOGGER.error("MCP Guard policy is invalid, denying everything: %s", err)
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            "policy_invalid",
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="policy_invalid",
+            translation_placeholders={"error": str(err)[:200]},
+        )
+
+    store = TokenStore(hass)
+    await store.async_load()
+    audit = AuditLog(hass)
+    await audit.async_load()
+    broker = Broker(
+        hass,
+        audit,
+        approver_entry_ids=list(entry.data.get(CONF_APPROVER_DEVICES, [])),
+        panel_user_ids=list(entry.data.get(CONF_PANEL_APPROVERS, [])),
+    )
+    rt = Runtime(
+        hass=hass, entry=entry, store=store, audit=audit, broker=broker, policy=policy, policy_error=policy_error
+    )
+    if policy is not None:
+        rt.limit_read_conn = RateLimiter(policy.limits.read_calls_per_minute, 60)
+    entry.runtime_data = rt
+    hass.data[DOMAIN] = rt
+
+    if not hass.data.get(VIEWS_REGISTERED):
+        # aiohttp cannot remove routes, so views are registered once per HA run and
+        # answer 404 while the integration is not loaded (they look up hass.data).
+        for view in (*oauth.VIEWS, mcp_view.McpView):
+            hass.http.register_view(view())
+        hass.data[VIEWS_REGISTERED] = True
+
+    broker.async_start()
+    entry.async_on_unload(broker.async_stop)
+
+    async def _housekeeping(_now: object) -> None:
+        await store.async_prune()
+        broker.prune()
+
+    entry.async_on_unload(async_track_time_interval(hass, _housekeeping, timedelta(minutes=10)))
+    entry.async_on_unload(entry.add_update_listener(_async_reload))
+
+    if hass.is_running:
+        await _startup_checks(hass, rt)
+    else:
+
+        async def _on_started(_event: Event) -> None:
+            if hass.data.get(DOMAIN) is rt:
+                await _startup_checks(hass, rt)
+
+        entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _on_started))
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> bool:
+    ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if ok:
+        await entry.runtime_data.audit.async_flush()
+        await entry.runtime_data.store.async_save()
+        if hass.data.get(DOMAIN) is entry.runtime_data:
+            hass.data.pop(DOMAIN)
+    return ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    if (user_id := entry.data.get(CONF_SYSTEM_USER)) and (user := await hass.auth.async_get_user(user_id)):
+        await hass.auth.async_remove_user(user)
+
+
+async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def _ensure_system_user(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """§7.9: a non-admin system user so the logbook attributes MCP Guard's actions."""
+    user_id = entry.data.get(CONF_SYSTEM_USER)
+    if user_id and await hass.auth.async_get_user(user_id):
+        return
+    user = await hass.auth.async_create_system_user(NAME, group_ids=[GROUP_ID_USER])
+    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_SYSTEM_USER: user.id})
+
+
+async def _startup_checks(hass: HomeAssistant, rt: Runtime) -> None:
+    await _check_prm_route(hass, rt)
+    if hass.config_entries.async_entries("mcp_server"):
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            "builtin_mcp_enabled",
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="builtin_mcp_enabled",
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, "builtin_mcp_enabled")
+
+
+async def _check_prm_route(hass: HomeAssistant, rt: Runtime) -> None:
+    """§7.2: HA core has a catch-all under /.well-known/oauth-protected-resource/.
+
+    Our exact route wins by aiohttp's resolution order (M0 C2). If that ever
+    changes, advertise the fallback location instead and tell the owner.
+    """
+    app = hass.http.app
+    try:
+        match = await app.router.resolve(make_mocked_request("GET", PRM_WELL_KNOWN, app=app))
+        canonical = getattr(getattr(getattr(match, "route", None), "resource", None), "canonical", None)
+    except Exception:  # noqa: BLE001
+        canonical = None
+    rt.metadata_fallback = canonical != PRM_WELL_KNOWN
+    if rt.metadata_fallback:
+        _LOGGER.warning("%s is served by %s, using the fallback metadata location", PRM_WELL_KNOWN, canonical)
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            "metadata_fallback",
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="metadata_fallback",
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, "metadata_fallback")

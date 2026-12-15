@@ -1,0 +1,211 @@
+"""Policy evaluation (plan §10).
+
+Pure logic: callers pass `EntityFacts` built from HA's registries (see
+`facts.py`), so every rule here is testable without a running HA.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import time
+from enum import IntEnum
+
+from ..const import ALWAYS_DENIED_DOMAINS, DENIED_COVER_CLASSES
+
+
+class Tier(IntEnum):
+    """Ordered by strictness, so max() is the strictest."""
+
+    ALLOW = 0
+    ASK = 1
+    DENY = 2
+
+    @property
+    def label(self) -> str:
+        return self.name.lower()
+
+
+READ = "read"
+CONTROL = "control"
+VERBS = (READ, CONTROL)
+
+
+@dataclass(frozen=True, slots=True)
+class EntityFacts:
+    """What policy needs to know about one entity."""
+
+    entity_id: str
+    labels: frozenset[str] = frozenset()  # entity ∪ device ∪ area labels (§10.2)
+    area_id: str | None = None
+    floor_id: str | None = None
+    device_class: str | None = None
+    own: bool = False  # one of MCP Guard's own entities
+
+    @property
+    def domain(self) -> str:
+        return self.entity_id.partition(".")[0]
+
+
+@dataclass(frozen=True, slots=True)
+class Selector:
+    """Matches entities by label (preferred), area, floor, domain or entity ID."""
+
+    labels: frozenset[str] = frozenset()
+    areas: frozenset[str] = frozenset()
+    floors: frozenset[str] = frozenset()
+    domains: frozenset[str] = frozenset()
+    entity_ids: frozenset[str] = frozenset()
+
+    def matches(self, e: EntityFacts) -> bool:
+        return bool(
+            (self.labels & e.labels)
+            or (e.area_id is not None and e.area_id in self.areas)
+            or (e.floor_id is not None and e.floor_id in self.floors)
+            or e.domain in self.domains
+            or e.entity_id in self.entity_ids
+        )
+
+    def describe(self, e: EntityFacts) -> str:
+        """The first selector part that matched, for the audit `rule` field."""
+        if hit := sorted(self.labels & e.labels):
+            return f"label:{hit[0]}"
+        if e.area_id in self.areas:
+            return f"area:{e.area_id}"
+        if e.floor_id in self.floors:
+            return f"floor:{e.floor_id}"
+        if e.domain in self.domains:
+            return f"domain:{e.domain}"
+        return f"entity:{e.entity_id}"
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptRule:
+    entity_id: str
+    tier: Tier  # ALLOW or ASK; scripts are never allow by default (§9.7)
+
+
+@dataclass(frozen=True, slots=True)
+class Profile:
+    name: str
+    read: dict[Tier, Selector] = field(default_factory=dict)
+    control: dict[Tier, Selector] = field(default_factory=dict)
+    scripts: tuple[ScriptRule, ...] = ()
+    tools: frozenset[str] | None = None  # None = default set for the profile
+    ask_tier: bool = True
+
+    def rules(self, verb: str) -> dict[Tier, Selector]:
+        return self.read if verb == READ else self.control
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    entities_per_call: int = 10
+    control_calls_per_hour: int = 30
+    read_calls_per_minute: int = 60
+
+
+@dataclass(frozen=True, slots=True)
+class QuietHours:
+    start: time
+    end: time
+
+    def contains(self, now: time) -> bool:
+        if self.start <= self.end:
+            return self.start <= now < self.end
+        return now >= self.start or now < self.end  # spans midnight
+
+
+@dataclass(frozen=True, slots=True)
+class Approvals:
+    expiry_seconds: int = 300
+    quiet_hours: QuietHours | None = None
+    batch_max_actions: int = 5
+
+
+@dataclass(frozen=True, slots=True)
+class Policy:
+    profiles: dict[str, Profile]
+    never_labels: frozenset[str]
+    limits: Limits = Limits()
+    approvals: Approvals = Approvals()
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    tier: Tier
+    reason: str  # "policy" | "disabled" | "empty" | "quiet_hours" | "no_ask_tier" | "ok" | "no_policy"
+    rule: str | None = None
+    entity_tiers: dict[str, Tier] = field(default_factory=dict)
+
+    @property
+    def allowed(self) -> bool:
+        return self.tier is Tier.ALLOW
+
+
+def is_invariant_denied(e: EntityFacts, never_labels: frozenset[str]) -> bool:
+    """I2: always-denied domains, special covers, AI never, MCP Guard's own entities."""
+    if e.own or e.domain in ALWAYS_DENIED_DOMAINS:
+        return True
+    if e.domain == "cover" and e.device_class in DENIED_COVER_CLASSES:
+        return True
+    return bool(e.labels & never_labels)
+
+
+def entity_tier(policy: Policy, profile: Profile, verb: str, e: EntityFacts) -> tuple[Tier, str]:
+    """Tier for one entity: default deny; last matching rule in allow, ask, deny order wins."""
+    if is_invariant_denied(e, policy.never_labels):
+        return Tier.DENY, "invariant"
+    tier, rule = Tier.DENY, "default"
+    for t in (Tier.ALLOW, Tier.ASK, Tier.DENY):
+        sel = profile.rules(verb).get(t)
+        if sel is not None and sel.matches(e):
+            tier, rule = t, sel.describe(e)
+    return tier, rule
+
+
+def is_visible(policy: Policy | None, profile: Profile, e: EntityFacts) -> bool:
+    """§12.1: visible if the read tier is allow or ask."""
+    if policy is None:
+        return False
+    return entity_tier(policy, profile, READ, e)[0] is not Tier.DENY
+
+
+def evaluate(
+    policy: Policy | None,
+    profile: Profile,
+    verb: str,
+    entities: Iterable[EntityFacts],
+    *,
+    enabled: bool,
+    now: time,
+) -> Decision:
+    """§10.6: the strictest tier across the resolved set, plus invariants I5, I6, I8."""
+    if policy is None:
+        return Decision(Tier.DENY, "no_policy")  # I8
+    if not enabled:
+        return Decision(Tier.DENY, "disabled")
+    ents = list(entities)
+    if not ents:
+        return Decision(Tier.DENY, "empty")  # I6
+
+    tiers: dict[str, Tier] = {}
+    worst, worst_rule = Tier.ALLOW, None
+    for e in ents:
+        t, rule = entity_tier(policy, profile, verb, e)
+        tiers[e.entity_id] = t
+        if t is Tier.DENY:
+            return Decision(Tier.DENY, "policy", rule, tiers)
+        if worst_rule is None or t > worst:
+            worst, worst_rule = t, rule
+
+    decision, reason = worst, "ok"
+    if verb == CONTROL and len(ents) > policy.limits.entities_per_call and decision < Tier.ASK:
+        decision, worst_rule = Tier.ASK, "limit:entities_per_call"  # I5
+    if decision is Tier.ASK:
+        if not profile.ask_tier:
+            return Decision(Tier.DENY, "no_ask_tier", worst_rule, tiers)
+        qh = policy.approvals.quiet_hours
+        if qh is not None and qh.contains(now):
+            return Decision(Tier.DENY, "quiet_hours", worst_rule, tiers)
+    return Decision(decision, reason, worst_rule, tiers)

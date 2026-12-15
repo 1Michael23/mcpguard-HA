@@ -1,0 +1,125 @@
+"""Stateless JSON-RPC handler for MCP over Streamable HTTP (plan §8).
+
+Hand-written on purpose (§17.5, §19.3): HA core ships no `mcp` library.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import TYPE_CHECKING, Any
+
+from ..const import MAX_RESPONSE_CHARS, NAME, SERVER_INSTRUCTIONS, TEXT, VERSION
+from .tools import TOOLS, ToolContext, ToolError, tool_result, visible_tools
+
+if TYPE_CHECKING:
+    from ..runtime import Runtime
+    from ..store import Connection
+
+_LOGGER = logging.getLogger(__name__)
+
+SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18")
+LATEST = SUPPORTED_VERSIONS[0]
+
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+
+
+def error(id_: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}}
+
+
+def result(id_: Any, value: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": id_, "result": value}
+
+
+def _valid_id(value: Any) -> bool:
+    return isinstance(value, (str, int)) and not isinstance(value, bool)
+
+
+async def handle(rt: Runtime, conn: Connection, msg: Any, source_ip: str | None) -> dict[str, Any] | None:
+    """Handle one JSON-RPC message. Returns None for notifications and responses."""
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+        return error(None, INVALID_REQUEST, "invalid JSON-RPC request")
+    method = msg.get("method")
+    if not isinstance(method, str):
+        # A client response to a server request; we send none in v1.
+        return None if ("result" in msg or "error" in msg) else error(None, INVALID_REQUEST, "missing method")
+    if "id" not in msg:
+        return None  # notification (notifications/initialized, cancelled, ...): accepted, no response
+    id_ = msg["id"]
+    if not _valid_id(id_):
+        return error(None, INVALID_REQUEST, "invalid id")
+    params = msg.get("params") or {}
+    if not isinstance(params, dict):
+        return error(id_, INVALID_PARAMS, "params must be an object")
+
+    if method == "initialize":
+        requested = params.get("protocolVersion")
+        version = requested if requested in SUPPORTED_VERSIONS else LATEST
+        return result(
+            id_,
+            {
+                "protocolVersion": version,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "mcpguard-ha", "title": NAME, "version": VERSION},
+                "instructions": SERVER_INSTRUCTIONS,
+            },
+        )
+    if method == "ping":
+        return result(id_, {})
+    if method == "tools/list":
+        profile = rt.profile(conn.profile)
+        tools = visible_tools(profile) if profile else []
+        return result(id_, {"tools": [TOOLS[name].describe() for name in tools]})
+    if method == "tools/call":
+        return result(id_, await call_tool(rt, conn, params, source_ip))
+    # Includes `server/discover` (2026-07-28): -32601 makes Claude fall back to
+    # `initialize` (M0 C4). Answer it properly only when 2026-07-28 is supported (M6).
+    return error(id_, METHOD_NOT_FOUND, "method not found")
+
+
+async def call_tool(rt: Runtime, conn: Connection, params: dict[str, Any], source_ip: str | None) -> dict[str, Any]:
+    """The §5.3 pipeline for read tools. Policy denials are tool results, not JSON-RPC errors."""
+    name = params.get("name")
+    args = params.get("arguments") or {}
+    profile = rt.profile(conn.profile)
+    ctx = ToolContext(rt=rt, conn=conn, profile=profile, source_ip=source_ip)
+    if not isinstance(name, str) or name not in TOOLS or profile is None or name not in visible_tools(profile):
+        rec = await ctx.begin(str(name)[:64], args)
+        ctx.finish(rec, decision="deny", outcome="unknown_tool")
+        return tool_result({"error": "unknown tool"}, "Unknown tool.", is_error=True)
+    tool = TOOLS[name]
+    rec = await ctx.begin(name, args)
+    if not rt.enabled:
+        ctx.finish(rec, decision="deny", rule="kill_switch", outcome="denied")
+        return tool_result({"decision": "deny", "reason": "disabled"}, TEXT["disabled"], is_error=True)
+    if not rt.limit_read_conn.hit(conn.id):
+        ctx.finish(rec, decision="deny", rule="rate_limit", outcome="rate_limited")
+        return tool_result({"decision": "deny", "reason": "rate_limited"}, TEXT["rate_limited"], is_error=True)
+    if not isinstance(args, dict):
+        ctx.finish(rec, outcome="invalid_arguments")
+        return tool_result({"error": "arguments must be an object"}, "Invalid arguments.", is_error=True)
+    try:
+        clean = tool.validate(args)
+    except ToolError as err:
+        ctx.finish(rec, outcome="invalid_arguments")
+        return tool_result({"error": str(err)}, f"Invalid arguments: {err}", is_error=True)
+    try:
+        out = await tool.run(ctx, clean, rec)
+    except ToolError as err:
+        ctx.finish(rec, outcome="error")
+        return tool_result({"error": str(err)}, str(err), is_error=True)
+    except Exception:
+        _LOGGER.exception("Tool %s failed", name)
+        ctx.finish(rec, outcome="internal_error")
+        return tool_result({"error": "internal error"}, "Internal error.", is_error=True)
+    if len(json.dumps(out, default=str)) > MAX_RESPONSE_CHARS:
+        ctx.finish(rec, outcome="too_large")
+        return tool_result({"error": "result too large"}, "The result is too large; narrow the request.", is_error=True)
+    if rec.outcome == "received":
+        ctx.finish(rec, outcome="ok")
+    return out

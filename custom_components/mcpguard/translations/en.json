@@ -1,0 +1,95 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connector address",
+        "description": "Claude reaches MCP Guard at this HTTPS address (your Nabu Casa or custom domain URL). {builtin_warning}",
+        "data": { "external_url": "External URL" }
+      },
+      "approvers": {
+        "title": "Approvers",
+        "description": "Phones that receive approval prompts. Their owners become approvers. Optionally choose admins who may also approve in the MCP Guard panel.",
+        "data": {
+          "approver_devices": "Approver phones",
+          "panel_approvers": "Panel approvers"
+        }
+      },
+      "test_failed": {
+        "title": "Test prompt not approved",
+        "description": "No approval arrived from a selected phone. Check that notifications are allowed for the Companion app, then submit to send another test prompt."
+      },
+      "preset": {
+        "title": "Starting permissions",
+        "description": "You can change everything later with labels on Home Assistant's Entities page.",
+        "data": { "preset": "Preset" }
+      },
+      "preview": {
+        "title": "Review",
+        "description": "Claude will read {read} entities, switch {control} directly and ask before switching {ask}. Untick anything agents should not touch (for example plugs on a server rack).",
+        "data": { "entities": "Entities to label" }
+      }
+    },
+    "progress": {
+      "wait_for_phone": "A test prompt was sent to your approver phones. Unlock a phone and tap Approve."
+    },
+    "error": {
+      "invalid_url": "Enter an https:// address without a path.",
+      "no_devices": "Choose at least one phone."
+    },
+    "abort": {
+      "no_mobile_app": "Set up the Home Assistant Companion app on a phone first.",
+      "single_instance_allowed": "MCP Guard is already set up."
+    },
+    "create_entry": {
+      "default": "MCP Guard is ready. In Claude: Settings → Connectors → Add custom connector, and paste {url}. For Claude Code: claude mcp add --transport http mcpguard {url}"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "MCP Guard settings",
+        "data": {
+          "approver_devices": "Approver phones",
+          "panel_approvers": "Panel approvers",
+          "expiry_seconds": "Approval expiry (seconds)",
+          "quiet_start": "Quiet hours start (HH:MM)",
+          "quiet_end": "Quiet hours end (HH:MM)",
+          "entities_per_call": "Entities per call before approval is required",
+          "control_calls_per_hour": "Control calls per hour"
+        }
+      }
+    },
+    "error": {
+      "no_devices": "Choose at least one phone.",
+      "invalid_quiet_hours": "Give both times as HH:MM, or leave both empty."
+    }
+  },
+  "selector": {
+    "preset": {
+      "options": {
+        "look_only": "Look only: read lights, switches, climate and common sensors",
+        "lights_climate": "Lights and climate: also control lights, fans and climate; ask before switches",
+        "custom": "Custom: create the labels only"
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "enabled": { "name": "Enabled" }
+    }
+  },
+  "issues": {
+    "policy_invalid": {
+      "title": "MCP Guard policy is invalid",
+      "description": "MCP Guard denies every agent call until this is fixed: {error}"
+    },
+    "builtin_mcp_enabled": {
+      "title": "Home Assistant's built-in MCP Server is set up",
+      "description": "It is a second door for agents that MCP Guard does not control. Remove it under Settings → Devices & services once MCP Guard works."
+    },
+    "metadata_fallback": {
+      "title": "MCP Guard is using its fallback metadata address",
+      "description": "Home Assistant now handles MCP Guard's standard OAuth metadata address itself, so MCP Guard advertises a fallback address instead. Claude still connects; please report this so the integration can be updated."
+    }
+  }
+}

@@ -1,0 +1,140 @@
+"""Runtime state shared by the HTTP views, tools, WebSocket commands and entities."""
+
+from __future__ import annotations
+
+from collections import defaultdict, deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+import logging
+import time
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.components import persistent_notification
+from homeassistant.core import HomeAssistant, callback
+
+from .approvals.broker import Broker
+from .audit import AuditLog
+from .const import (
+    BASE,
+    CONF_CLIENTS,
+    CONF_EXTERNAL_URL,
+    DEFAULT_CLIENTS,
+    DOMAIN,
+    MCP_PATH,
+    PRM_FALLBACK,
+    PRM_WELL_KNOWN,
+)
+from .policy.engine import Policy, Profile
+from .store import TokenStore
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+
+    from .http.oauth import ConnRequest
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class RateLimiter:
+    """Sliding-window counter per key."""
+
+    def __init__(self, limit: int, window: float) -> None:
+        self.limit = limit
+        self.window = window
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+
+    def hit(self, key: str) -> bool:
+        """Record a hit. Returns False if the key is over its limit (hit not recorded)."""
+        now = time.monotonic()
+        q = self._hits[key]
+        while q and now - q[0] >= self.window:
+            q.popleft()
+        if len(q) >= self.limit:
+            return False
+        q.append(now)
+        return True
+
+    def count(self, key: str) -> int:
+        now = time.monotonic()
+        q = self._hits[key]
+        while q and now - q[0] >= self.window:
+            q.popleft()
+        return len(q)
+
+
+@dataclass
+class CimdEntry:
+    doc: dict[str, Any]
+    fetched_at: float
+
+
+@dataclass
+class Runtime:
+    hass: HomeAssistant
+    entry: ConfigEntry
+    store: TokenStore
+    audit: AuditLog
+    broker: Broker
+    policy: Policy | None  # None = invalid options: deny everything (I8)
+    policy_error: str | None = None
+    enabled: bool = True
+    metadata_fallback: bool = False
+    requests: dict[str, ConnRequest] = field(default_factory=dict)
+    cimd_cache: dict[str, CimdEntry] = field(default_factory=dict)
+    # §17.2. MCP and token traffic is keyed by token/connection/client, never by IP:
+    # hosted Claude clients rotate egress addresses per request (M0 C9).
+    limit_authorize_ip: RateLimiter = field(default_factory=lambda: RateLimiter(10, 3600))
+    limit_token_client: RateLimiter = field(default_factory=lambda: RateLimiter(30, 60))
+    limit_mcp_conn: RateLimiter = field(default_factory=lambda: RateLimiter(60, 60))
+    limit_read_conn: RateLimiter = field(default_factory=lambda: RateLimiter(60, 60))
+    failed_auth: RateLimiter = field(default_factory=lambda: RateLimiter(100, 600))
+    _last_notice: dict[str, float] = field(default_factory=dict)
+    enabled_listeners: list[Callable[[], None]] = field(default_factory=list)
+
+    # ---- URLs: from configuration, never from the request Host header (§7.3) ----
+
+    @property
+    def base_url(self) -> str:
+        return str(self.entry.data[CONF_EXTERNAL_URL]).rstrip("/")
+
+    @property
+    def issuer(self) -> str:
+        return self.base_url + BASE
+
+    @property
+    def resource(self) -> str:
+        return self.base_url + MCP_PATH
+
+    @property
+    def resource_metadata_url(self) -> str:
+        return self.base_url + (PRM_FALLBACK if self.metadata_fallback else PRM_WELL_KNOWN)
+
+    # ---- clients and profiles -----------------------------------------------------
+
+    def clients(self) -> dict[str, dict[str, str]]:
+        """Allowlisted client IDs → {name, profile} (§7.4)."""
+        return {**DEFAULT_CLIENTS, **self.entry.options.get(CONF_CLIENTS, {})}
+
+    def profile(self, name: str) -> Profile | None:
+        if self.policy is None:
+            return None
+        return self.policy.profiles.get(name)
+
+    # ---- kill switch ----------------------------------------------------------------
+
+    @callback
+    def set_enabled(self, value: bool) -> None:
+        self.enabled = value
+        for listener in list(self.enabled_listeners):
+            listener()
+
+    # ---- owner notices, at most one per key per hour ----------------------------
+
+    @callback
+    def notice(self, key: str, title: str, message: str) -> None:
+        now = time.monotonic()
+        if now - self._last_notice.get(key, -1e9) < 3600:
+            return
+        self._last_notice[key] = now
+        _LOGGER.warning("%s: %s", title, message)
+        persistent_notification.async_create(self.hass, message, title=title, notification_id=f"{DOMAIN}_{key}")

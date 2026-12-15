@@ -1,0 +1,95 @@
+"""Labels and presets (plan §10.2, §10.7)."""
+
+from __future__ import annotations
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er, label_registry as lr
+
+from ..const import (
+    ALWAYS_DENIED_DOMAINS,
+    DENIED_COVER_CLASSES,
+    DOMAIN,
+    LABEL_ASK,
+    LABEL_CONTROL,
+    LABEL_NAMES,
+    LABEL_NEVER,
+    LABEL_READ,
+)
+
+PRESET_LOOK = "look_only"
+PRESET_LIGHTS_CLIMATE = "lights_climate"
+PRESET_CUSTOM = "custom"
+PRESETS = (PRESET_LOOK, PRESET_LIGHTS_CLIMATE, PRESET_CUSTOM)
+
+LOOK_DOMAINS = frozenset({"light", "switch", "fan", "climate", "humidifier"})
+LOOK_SENSOR_CLASSES = frozenset(
+    {
+        "temperature",
+        "humidity",
+        "power",
+        "energy",
+        "illuminance",
+        "carbon_dioxide",
+        "pm25",
+        "door",
+        "window",
+        "motion",
+        "moisture",
+    }
+)
+CONTROL_DOMAINS = frozenset({"light", "fan", "climate"})
+ASK_DOMAINS = frozenset({"switch"})
+
+
+async def ensure_labels(hass: HomeAssistant) -> dict[str, str]:
+    """Create the five labels if missing. Returns role → label_id."""
+    reg = lr.async_get(hass)
+    out: dict[str, str] = {}
+    for role, name in LABEL_NAMES.items():
+        label = reg.async_get_label_by_name(name)
+        if label is None:
+            label = reg.async_create(name, icon="mdi:shield-key" if role == LABEL_NEVER else "mdi:robot")
+        out[role] = label.label_id
+    return out
+
+
+def preset_assignments(hass: HomeAssistant, preset: str) -> dict[str, str]:
+    """entity_id → label role the preset would apply. Only registry entities can carry labels."""
+    if preset == PRESET_CUSTOM:
+        return {}
+    out: dict[str, str] = {}
+    for entry in er.async_get(hass).entities.values():
+        if entry.disabled_by or entry.hidden_by or entry.platform == DOMAIN:
+            continue
+        domain = entry.domain
+        if domain in ALWAYS_DENIED_DOMAINS:
+            continue
+        dc = entry.device_class or entry.original_device_class
+        if domain == "cover" and dc in DENIED_COVER_CLASSES:
+            continue
+        look = domain in LOOK_DOMAINS or (domain in ("sensor", "binary_sensor") and dc in LOOK_SENSOR_CLASSES)
+        if not look:
+            continue
+        role = LABEL_READ
+        if preset == PRESET_LIGHTS_CLIMATE:
+            if domain in CONTROL_DOMAINS:
+                role = LABEL_CONTROL
+            elif domain in ASK_DOMAINS:
+                role = LABEL_ASK
+        out[entry.entity_id] = role
+    return out
+
+
+def apply_assignments(hass: HomeAssistant, labels: dict[str, str], assignments: dict[str, str]) -> int:
+    """Add the preset label to each entity. Existing labels are kept. Returns the count."""
+    reg = er.async_get(hass)
+    count = 0
+    for entity_id, role in assignments.items():
+        entry = reg.async_get(entity_id)
+        if entry is None:
+            continue
+        label_id = labels[role]
+        if label_id not in entry.labels:
+            reg.async_update_entity(entity_id, labels={*entry.labels, label_id})
+        count += 1
+    return count
