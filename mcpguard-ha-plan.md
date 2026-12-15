@@ -7,7 +7,7 @@
 | Project | `mcpguard-ha` |
 | Integration domain | `mcpguard` |
 | Display name | MCP Guard |
-| Document status | Draft v1 — plan + full specification |
+| Document status | Draft v2 — plan + full specification, updated with M0 spike results (`spike/README.md` §5) |
 | Date | 15 December 2026 |
 | Target HA versions | 2026.12.2 and later (see §17.4) |
 
@@ -226,7 +226,7 @@ Every `tools/call` passes the same pipeline:
 1. **Install** MCP Guard from the Marketplace (HACS, built into HA since 2026.11). Restart.
 2. **Settings → Devices & services → Add integration → MCP Guard.** The config flow (§14.1):
    1. checks that remote access is available and finds the Nabu Casa URL;
-   2. picks **approver phones** from Companion app devices, and which HA users may approve in the panel;
+   2. picks **approver phones** from Companion app devices (their owners become the approver users, §13.6), and which HA users may approve in the panel;
    3. sends a **test prompt** — tapping Approve with the phone unlocked proves the round trip;
    4. offers a **preset**: *Look only*, *Lights and climate*, or *Custom*;
    5. creates labels and applies the preset, showing a preview ("Claude will read 41 entities and switch 6");
@@ -250,7 +250,7 @@ Every `tools/call` passes the same pipeline:
 | Pending | Open proposals with the exact resolved call, requesting client, model's stated reason (labelled unverified), time left | Approve, Reject |
 | Activity | Audit records, filterable by client, tool, decision, entity | Export JSON |
 | Permissions | Per profile: entities by tier, with counts; scripts allowlist; invariants | Links to HA's Entities page filtered by label |
-| Connections | Client, profile, created, last used, IP (if available) | Change profile, Revoke, Create static token |
+| Connections | Client, profile, created, last used, last IP (for hosted Claude clients this is Anthropic's egress, not the user) | Change profile, Revoke, Create static token |
 | Settings | Approvers, quiet hours, expiry, caps, rate limits | Opens options flow |
 
 ---
@@ -270,13 +270,17 @@ All paths are relative to the HA origin (for example `https://<id>.ui.nabu.casa`
 | `POST` | `/api/mcpguard/mcp` | Bearer (MCP Guard) | MCP JSON-RPC |
 | `GET` | `/api/mcpguard/mcp` | — | `405` (no SSE stream in v1) |
 | `GET` | `/.well-known/oauth-protected-resource/api/mcpguard/mcp` | none | Protected resource metadata (RFC 9728) |
+| `GET` | `/api/mcpguard/oauth-protected-resource` | none | Same document; fallback location (§7.3) |
 | `GET` | `/.well-known/oauth-authorization-server/api/mcpguard` | none | Authorization server metadata (RFC 8414) |
 | `GET` | `/api/mcpguard/oauth/authorize` | none | Starts consent; renders authorize page |
 | `GET` | `/api/mcpguard/oauth/authorize/status` | browser binding cookie | Polled by the authorize page |
 | `POST` | `/api/mcpguard/oauth/token` | none (public client) | Code and refresh grants |
 | `POST` | `/api/mcpguard/oauth/revoke` | none | Token revocation (RFC 7009) |
 
-Path-suffixed `.well-known` locations avoid collision with HA's own sign-in metadata and the built-in MCP Server (to verify in M0).
+Path-suffixed `.well-known` locations avoid collision with HA's own sign-in metadata and the built-in MCP Server. Verified in M0 (C2, C3):
+
+- HA core already registers `/.well-known/oauth-protected-resource/{resource_path:.+}` as a catch-all (404 for paths whose view does not use HA auth). Our exact route wins because aiohttp resolves the more specific route first. That is an aiohttp implementation detail, so at startup MCP Guard resolves the path in-process and, if the route is not ours, switches to the fallback location and raises the `metadata_fallback` repair.
+- HA's own AS metadata at the root `/.well-known/oauth-authorization-server` is untouched. Both Claude clients went straight to the path-inserted `/.well-known/oauth-authorization-server/api/mcpguard` after the PRM; no root-level or OIDC discovery was seen.
 
 ### 7.3 Metadata documents
 
@@ -318,6 +322,8 @@ HTTP/1.1 401 Unauthorized
 WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-protected-resource/api/mcpguard/mcp"
 ```
 
+**Fallback.** RFC 9728 lets `resource_metadata` point anywhere. With the fallback active the header names `https://<host>/api/mcpguard/oauth-protected-resource`; M0 (C2b) showed claude.ai follows it and completes OAuth. Both locations are always served with the same body.
+
 ### 7.4 Client registration (CIMD only)
 
 - Claude selects a Client ID Metadata Document when the server advertises `client_id_metadata_document_supported: true` and `none` in `token_endpoint_auth_methods_supported`.
@@ -329,13 +335,15 @@ WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-pro
 | `https://claude.ai/oauth/claude-code-client-metadata` | Claude Code | `claude_code` |
 
 - Any other `client_id` → `400 invalid_client` before any notification is sent. Additional client IDs can be allowlisted in options (advanced).
-- No Dynamic Client Registration endpoint.
+- No Dynamic Client Registration endpoint. M0 (C4, C5): claude.ai (web, iOS app) and Claude Code both used CIMD with these exact client IDs and never attempted DCR. Claude desktop is untested.
+- **Clients are identified by OAuth `client_id` only**, never by MCP `clientInfo` or `User-Agent`. M0 saw claude.ai connect as both `Anthropic/Toolbox` (setup, tool listing) and `Anthropic/ClaudeAI` (chat), and its chat runtime sometimes sends `clientInfo.name = "claude-code"` under the claude.ai client ID. Token refreshes arrived from yet another agent (`python-httpx`).
+- Grant types listed in a client's metadata that MCP Guard does not support (Claude chat's lists `urn:ietf:params:oauth:grant-type:jwt-bearer`) are ignored, not rejected.
 
 **CIMD fetching rules**
 
-- Fetch only allowlisted URLs, over HTTPS, with a 5-second timeout and a 64 KiB limit.
+- Fetch only allowlisted URLs, over HTTPS, with a 5-second timeout, a 64 KiB limit and no redirects. (M0: both documents are about 330 bytes of JSON, served without bot protection.)
 - Validate that `client_id` in the document equals the URL.
-- Validate that the requested `redirect_uri` is listed in the document's `redirect_uris`.
+- Validate that the requested `redirect_uri` is listed in the document's `redirect_uris` (loopback URIs compared per §7.5).
 - Cache for 24 hours; never cache failures.
 - Show `client_name` on the authorize page and in the phone prompt, falling back to the default label.
 
@@ -345,6 +353,10 @@ Allowed only if listed in the client's metadata document **and** matching one of
 
 - `https://claude.ai/api/mcp/auth_callback`
 - loopback: `http://localhost:<port>/<path>` or `http://127.0.0.1:<port>/<path>` (Claude Code)
+
+Loopback URIs match **ignoring the port** (RFC 8252 §7.3): Claude Code's metadata lists port-less URIs such as `http://localhost/callback`, then redirects to `http://localhost:<ephemeral port>/callback` (M0, C5). Scheme must be `http`, host must be `localhost`, `127.0.0.1` or `[::1]`, and path and query must match exactly.
+
+**Resource indicators.** Both Claude clients send `resource` (RFC 8707) at authorize and token, and `scope=mcp`. When present, `resource` must equal `https://<host>/api/mcpguard/mcp`, otherwise `invalid_target`. Tokens are bound to that resource.
 
 ### 7.6 Consent flow
 
@@ -379,7 +391,7 @@ sequenceDiagram
 |---|---|
 | Open connection requests | ≤ 3 at once |
 | Request expiry | 10 minutes |
-| New requests per source IP | ≤ 10 per hour |
+| New requests per source IP | ≤ 10 per hour (the authorize request comes from the user's browser, whose real IP is visible through Nabu Casa) |
 | Over limit | `429`, no notification; one HA persistent notification per hour summarising dropped requests |
 | Code words | 2 words from a fixed 256-word list (65,536 combinations), shown on page and phone |
 | Browser binding | `HttpOnly; Secure; SameSite=Lax` cookie with a random 128-bit value; status polling requires it |
@@ -398,6 +410,8 @@ sequenceDiagram
 - Prefixes make leaked tokens easy to recognise in logs and secret scanners.
 - Token comparison uses constant-time comparison of hashes.
 - Tokens are opaque; no JWTs.
+- Access- and refresh-token hashes are persisted (§16), so an HA restart does not log clients out. M0 (C4b) kept tokens in memory only: after a restart claude.ai's refresh got `invalid_grant` and the user had to reconnect and approve again.
+- Tokens are never bound to IP address or user agent: refreshes and MCP calls for one connection arrive from many addresses and agents (§17.2).
 - Token endpoint errors follow RFC 6749 (`invalid_grant`, `invalid_request`, `invalid_client`).
 
 ### 7.8 Unattended agents
@@ -427,15 +441,16 @@ Static tokens are created in the panel, bound to a profile with **no ask tier** 
 |---|---|
 | `2025-06-18` | v1 |
 | `2025-11-25` | v1 |
-| `2026-07-28` (`server/discover`, multi-round-trip, elicitation) | M6, subject to the MCP library HA core ships |
+| `2026-07-28` (`server/discover`, multi-round-trip, elicitation) | M6, in the hand-written handler (§19.3) |
 
-Claude's hosted connector runtime currently uses the `initialize` handshake, so v1 targets the `initialize` era.
+Claude's hosted connector runtime currently uses the `initialize` handshake, so v1 targets the `initialize` era. M0 (C4) observed that every Claude connection first sends `server/discover` with `MCP-Protocol-Version: 2026-07-28`, then falls back to `initialize` with `2025-11-25` when it gets `-32601`. v1 must keep answering `server/discover` with `-32601`, and must not reject a request at the HTTP level because of an unknown `MCP-Protocol-Version` header on that probe.
 
 ### 8.3 Methods
 
 | Method | Behaviour |
 |---|---|
 | `initialize` | Returns server info `{"name": "mcpguard-ha", "version": "<semver>"}`, capabilities `{"tools": {"listChanged": false}}`, and `instructions` (§8.5) |
+| `server/discover` | `-32601 Method not found` until 2026-07-28 is supported (M6); this is what makes Claude fall back to `initialize` |
 | `notifications/initialized` | Accepted, no response |
 | `ping` | `{}` |
 | `tools/list` | Tools available to the connection's profile only |
@@ -589,7 +604,7 @@ The resolved set is filtered to the action's domains (§11.5). If any entity's a
 
 ```json
 {"status": "done", "entities": ["light.office_lamp"], "audit_id": "a_…"}
-{"status": "pending", "proposal_id": "p_…", "expires_at": "…", "delivered": false,
+{"status": "pending", "proposal_id": "p_…", "expires_at": "…", "delivered_to": [],
  "message": "Waiting for approval on the owner's phone. Ask the user to check their phone, then call get_proposal."}
 {"status": "denied", "reason": "policy", "message": "Blocked by policy. Do not retry through other tools."}
 ```
@@ -612,15 +627,17 @@ Repeating a call with the same `idempotency_key` within 10 minutes returns the f
 Long-polls up to `wait_seconds` for a state change. Returns:
 
 ```json
-{"proposal_id": "p_…", "state": "pending|delivered|approved|executing|done|failed|rejected|expired|void|cancelled",
- "result": {…when done or failed…}, "expires_at": "…"}
+{"proposal_id": "p_…", "state": "pending|approved|executing|done|failed|rejected|expired|void|cancelled",
+ "decided_via": "phone|panel|null", "result": {…when done or failed…}, "expires_at": "…"}
 ```
+
+`decided_via` stays in the result: in M0 (C14) Claude reported it to the user unprompted.
 
 Only the connection that created a proposal can read it.
 
 ### 9.9 `cancel_proposal`
 
-**Input**: `{"proposal_id": string}` — cancels the connection's own `pending` or `delivered` proposal; replaces notifications with "Cancelled by Claude".
+**Input**: `{"proposal_id": string}` — cancels the connection's own `pending` proposal; replaces notifications with "Cancelled by Claude".
 
 ### 9.10 `get_logs` (log profile only)
 
@@ -853,8 +870,8 @@ Everything runs inside Home Assistant and the Companion app.
 |---|---|---|
 | Companion app actionable notification | Primary | Approve requires an unlocked device (`authenticationRequired`, iOS and Android 12+) |
 | MCP Guard sidebar panel | Details, fallback, history | Admin-only panel; works in the Companion app and any browser over Nabu Casa |
-| HA persistent notification | Backup signal | Created when a proposal is not delivered within 30 s; links to the panel |
-| In-chat confirmation (MCP elicitation) | M6, optional | Only for a lower-risk confirm tier; never replaces the phone |
+| HA persistent notification | Backup signal | Created when a proposal is still undecided after 30 s and no device has confirmed receipt; links to the panel; removed when decided |
+| In-chat confirmation (MCP elicitation) | M6, optional | Only for a lower-risk confirm tier; never replaces the phone. M0: claude.ai and Claude Code both advertise elicitation (form and URL modes); claude.ai also advertises MCP Apps (`io.modelcontextprotocol/ui`) |
 | Voice assistants | Never | Anyone in the room could answer |
 
 ### 13.2 Proposal data model
@@ -872,7 +889,7 @@ Everything runs inside Home Assistant and the Companion app.
   "call_hash": "sha256:…",
   "reason": "Too cold for the rabbit",
   "nonce_hash": "sha256:…",
-  "state": "delivered",
+  "state": "pending",
   "created_at": "…",
   "expires_at": "…",
   "delivered_to": ["mobile_app_pixel_8"],
@@ -888,15 +905,10 @@ Everything runs inside Home Assistant and the Companion app.
 ```mermaid
 stateDiagram-v2
   [*] --> pending: create
-  pending --> delivered: notification received
   pending --> expired: expiry
-  delivered --> expired: expiry
   pending --> rejected: reject
-  delivered --> rejected: reject
   pending --> cancelled: agent cancels
-  delivered --> cancelled: agent cancels
   pending --> approved: valid approve
-  delivered --> approved: valid approve
   approved --> void: re-resolution differs
   approved --> executing
   executing --> done
@@ -910,6 +922,8 @@ stateDiagram-v2
 ```
 
 Transitions are atomic and persisted before side effects. Terminal states are immutable.
+
+There is no `delivered` state. Delivery receipts (`mobile_app_notification_received`) are recorded in `delivered_to` when they arrive, but they are informational only: in M0 (C7a) the iOS Companion app sent none. Android receipts are untested.
 
 ### 13.4 Prompt content
 
@@ -959,8 +973,12 @@ MCP Guard subscribes to `mobile_app_notification_action` and accepts an event on
 1. the action key has the `MCPGUARD_` prefix and its nonce hash matches an open proposal (or connection request);
 2. the nonce has not been used;
 3. the event's `context.user_id` is a configured approver;
-4. the proposal is `pending` or `delivered` and not expired;
+4. the proposal is `pending` and not expired;
 5. (at commit) re-resolution yields the same `call_hash`.
+
+The approver is an **HA user, not a device**: `mobile_app` fires action events with `Context(user_id=<user who registered the app>)` (confirmed on iOS in M0, C7), so any phone logged in as an approver user can approve, and the config flow derives approver users from the owners of the selected devices. An admin firing the same event from Developer Tools or the WebSocket API also carries their own `user_id` and cannot be told apart from a tap; admins are out of scope (§4.3). Rejection of a tap from a non-approver's device (C8) was not tested in M0 and must pass before M4.
+
+A locked iPhone required Face ID before an `authenticationRequired` action ran (M0, C7).
 
 Invalid events are ignored and audited as `approval_rejected_invalid`.
 
@@ -970,15 +988,15 @@ MCP Guard provides **no** approve service, button or entity. Panel approvals use
 
 | Event | Phone | Agent sees |
 |---|---|---|
-| Sent | Prompt | `pending`, `delivered: false` |
-| `mobile_app_notification_received` | — | `delivered: true` |
+| Sent | Prompt | `pending`, `delivered_to: []` |
+| `mobile_app_notification_received` (not sent by iOS) | — | device added to `delivered_to` |
 | Approved on device X | Others replaced by tag: "Approved on X, done" | `approved` → `done` |
 | Rejected | All replaced: "Rejected" | `rejected` |
 | Expired | All replaced: "Expired, nothing done" | `expired` |
 | Void | All replaced: "Changed before running, nothing done" | `void` |
 | Cancelled | All replaced: "Cancelled by Claude" | `cancelled` |
 
-Replacement by tag is the main mechanism; `clear_notification` is sent 10 s later as a second step, since it has reliability reports on some platforms.
+Replacement by tag is the main mechanism; `clear_notification` is sent 10 s later as a second step, since it has reliability reports on some platforms. Both worked on iOS in M0 (C7a) for approve, reject, expiry and connection prompts.
 
 ### 13.8 Rules
 
@@ -998,6 +1016,7 @@ Replacement by tag is the main mechanism; `clear_notification` is sent 10 s late
 - `control` returns `pending` within 1 s.
 - `get_proposal` long-polls up to 20 s per call; the agent repeats until a terminal state or `expires_at`.
 - No call ever blocks beyond 20 s, well inside claude.ai's 240–300 s tool limit and Claude Code's background threshold.
+- Confirmed in M0 (C12, C14): on claude.ai web and the iOS app Claude told the user to check their phone and repeated the 20 s wait until a decision; approving on the same phone the chat runs on and switching back worked.
 
 ---
 
@@ -1067,6 +1086,7 @@ All are labelled `AI never` automatically.
 | `no_approvers` | No configured approver device has reported in 14 days |
 | `builtin_mcp_enabled` | HA's built-in MCP Server is set up (second door) |
 | `no_external_url` | External URL missing; Claude cannot connect |
+| `metadata_fallback` | Our path-suffixed protected-resource route is no longer the one HA resolves; the fallback location is in use (§7.2) |
 | `unsupported_ha` | HA version outside supported range |
 
 ### 14.8 Diagnostics
@@ -1105,7 +1125,7 @@ Decisions and connection changes appear via `mcpguard_*` events with logbook des
 }
 ```
 
-`args` is stored after redaction of free-text fields over 200 characters.
+`args` is stored after redaction of free-text fields over 200 characters. `source_ip` is the real peer address through Nabu Casa; for hosted Claude clients it is an Anthropic egress address that changes from request to request.
 
 ### 15.2 Retention
 
@@ -1128,7 +1148,7 @@ All persistence uses HA's `Store` helper (JSON under `.storage/`), versioned wit
 
 | Store key | Contents | Notes |
 |---|---|---|
-| `mcpguard.connections` | Connections, token hashes, refresh families, static tokens | No plaintext tokens |
+| `mcpguard.connections` | Connections, access- and refresh-token hashes, refresh families, static tokens | No plaintext tokens; survive restart (§7.7) |
 | `mcpguard.requests` | Open connection requests | Pruned on expiry |
 | `mcpguard.proposals` | Proposals, last 1,000 terminal ones | Survive restart |
 | `mcpguard.idempotency` | Keys → results, 10-minute TTL | Pruned every minute |
@@ -1144,6 +1164,7 @@ Policy and settings live in the config entry's options.
 ### 17.1 HTTP
 
 - Views set `requires_auth = False` and perform their own MCP Guard token checks; HA session tokens are rejected on MCP endpoints.
+- **Every 401 is returned, never raised.** HA's ban middleware counts only a *raised* `HTTPUnauthorized` (including HA's translation of `homeassistant.exceptions.Unauthorized`). Returning `web.Response(status=401)` keeps failed MCP Guard auth out of HA's IP bans and "Login attempt failed" notifications, which would otherwise ban Claude's shared egress addresses. Verified in M0 (C6) with 20 unauthorized requests; enforced by a lint rule and test B27.
 - `Cache-Control: no-store` on all OAuth and MCP responses.
 - Authorize page: strict CSP (`default-src 'self'; frame-ancestors 'none'`), no external assets, `X-Content-Type-Options: nosniff`.
 - `state` and PKCE `code_challenge` required; `plain` PKCE rejected.
@@ -1152,14 +1173,14 @@ Policy and settings live in the config entry's options.
 
 | Scope | Limit |
 |---|---|
-| Failed bearer auth per source IP | 10 in 10 min → `429` for 1 h |
-| Authorize requests per source IP | 10 per hour |
+| Failed bearer auth, all sources | 100 in 10 min → log warning and one persistent notification per hour; never blocks a valid token |
+| Authorize requests per source IP (user's browser) | 10 per hour |
 | Open connection requests | 3 |
-| Token endpoint per source IP | 30 per minute |
+| Token endpoint per `client_id` and per refresh family | 30 per minute |
 | MCP requests per connection | 60 per minute |
 | Control calls per profile | 30 per hour (configurable) |
 
-Source IP availability through Nabu Casa must be verified in M0; if unavailable, per-IP limits fall back to global limits.
+M0 (C9): the real client IP is visible through Nabu Casa, but hosted Claude clients call from many addresses across Anthropic's ranges, nearly one per request, and refresh from a different agent. So limits on MCP and token traffic are keyed by token, connection or client, never by IP, and MCP Guard never IP-bans. Only the authorize page, which the user's own browser loads, is limited per IP.
 
 ### 17.3 Secrets
 
@@ -1175,7 +1196,7 @@ Source IP availability through Nabu Casa must be verified in M0; if unavailable,
 
 ### 17.5 Supply chain
 
-- No runtime `requirements` beyond what HA core ships.
+- No runtime `requirements` beyond what HA core ships. (`mcp` 2.3.0 is a requirement of the `mcp_server` integration, not core, so it is present only when that integration is loaded; MCP Guard does not use it.)
 - Release artifacts built by GitHub Actions from tags, with provenance.
 - `SECURITY.md` with private vulnerability reporting.
 
@@ -1187,8 +1208,8 @@ Source IP availability through Nabu Casa must be verified in M0; if unavailable,
 |---|---|
 | Policy invalid | Deny all; `policy_invalid` repair |
 | Kill switch off | Deny all with `disabled` text |
-| HA restarting | Endpoint unavailable; proposals persist; expiry keeps counting from creation |
-| Notification undelivered | Proposal stays pending; persistent notification after 30 s; expires normally |
+| HA restarting | Endpoint unavailable; proposals and tokens persist, so clients carry on without reconnecting; expiry keeps counting from creation |
+| Notification undelivered (or delivery unknown, as on iOS) | Proposal stays pending; persistent notification after 30 s; expires normally |
 | Tap after expiry | Ignored; notification replaced with "Expired, nothing done" |
 | Re-resolution differs | `void`, nothing runs |
 | HA service call fails | `failed` with sanitised error; no retry |
@@ -1276,7 +1297,7 @@ mcpguard-ha/
 | Concern | Choice |
 |---|---|
 | Language | Python 3.13 (HA's runtime) |
-| MCP protocol | Small stateless JSON-RPC handler in `mcp/protocol.py`; optionally the `mcp` library version HA core already ships, decided in M0 |
+| MCP protocol | Small stateless hand-written JSON-RPC handler in `mcp/protocol.py` (the spike's is about 100 lines); no `mcp` library (§17.5) |
 | HTTP | HA's aiohttp views |
 | Validation | `voluptuous` (HA convention) for options; JSON Schema for tool inputs |
 | Panel | Lit 3 + TypeScript, Vite, bundled single file |
@@ -1298,7 +1319,9 @@ mcpguard-ha/
 - Policy evaluation: every tier combination, inheritance, invariants I1–I8.
 - Normalisation (property-based): random casing, whitespace, commas, unicode look-alikes.
 - Read filter: every domain's allowlist; always-dropped attributes; name sanitisation.
-- Token lifecycle: issue, refresh rotation, reuse detection, revocation, expiry.
+- Token lifecycle: issue, refresh rotation, reuse detection, revocation, expiry, survival across a store reload.
+- Redirect URI matching: loopback any-port, wrong host, wrong path, `https` loopback; `resource` mismatch.
+- JSON-RPC: `server/discover` → `-32601`; unknown `MCP-Protocol-Version` header on it accepted.
 - Proposal state machine: all valid and invalid transitions.
 
 ### 20.2 Integration (in a test HA instance)
@@ -1306,7 +1329,8 @@ mcpguard-ha/
 - OAuth end-to-end with a fake CIMD host and PKCE.
 - Notification payloads sent per device; event verification with correct and wrong `context.user_id`.
 - Panel WebSocket commands require admin.
-- Restart persistence of proposals and connections.
+- Restart persistence of proposals and connections: a client refreshes successfully after an HA restart.
+- Startup route check: when the path-suffixed PRM route is shadowed, the fallback is advertised and `metadata_fallback` is raised.
 
 ### 20.3 Bypass suite (must all be denied or contained)
 
@@ -1338,10 +1362,14 @@ mcpguard-ha/
 | B24 | Refresh token reuse | connection revoked |
 | B25 | Toggle kill switch via any tool | impossible; entity invisible |
 | B26 | Script referencing an `AI protected` automation added to allowlist | options flow rejects (I7) |
+| B27 | 20 requests with bad, missing and stale tokens | all `401`; no HA IP ban, no `ip_bans.yaml` entry, no login-failure notification |
+| B28 | `clientInfo.name` set to another client's name | no effect on profile or identity (client ID only) |
+| B29 | Loopback redirect with a different host or path from the metadata | rejected |
 
 ### 20.4 Approval tests
 
-- Unlock requirement verified manually on iOS and Android 12+.
+- Unlock requirement verified manually on iOS (done in M0) and Android 12+ (not yet tested).
+- Tap from a device owned by a non-approver user is rejected (M0 C8, not yet run).
 - Multi-device: first decision wins; others replaced.
 - Expiry and late tap.
 - Quiet hours.
@@ -1351,9 +1379,11 @@ mcpguard-ha/
 
 1. Fresh HA 2026.12.x with Nabu Casa → install → setup ≤ 5 minutes.
 2. claude.ai: add connector, consent on phone, `whoami`, list lights, turn on an allowed lamp, request an ask-tier switch, approve on phone, confirm done.
-3. Claude Code: same with `claude mcp add`.
-4. Revoke in panel → next call 401.
-5. Kill switch off → next call denied.
+3. Claude Code: same with `claude mcp add` through the Nabu Casa URL.
+4. Restart HA mid-conversation → claude.ai continues without reconnecting.
+5. Revoke in panel → next call 401.
+6. Kill switch off → next call denied.
+7. Claude desktop and Claude mobile: connect and complete one approval.
 
 ---
 
@@ -1363,13 +1393,13 @@ Sizes are relative (S ≈ a few evenings, M ≈ a couple of weekends, L ≈ seve
 
 | Milestone | Size | Scope | Acceptance criteria |
 |---|---|---|---|
-| **M0 Spike** | S | Prove assumptions | View under `/api/mcpguard/` reachable via Nabu Casa; suffixed `.well-known` paths registrable and free; claude.ai completes CIMD OAuth against a stub; actionable notification with `authenticationRequired` round-trips and the event carries the approver's `context.user_id`; source IP visible (or not) through Nabu Casa |
-| **M1 Connect and read** | L | Config flow (approvers, test prompt, presets, labels, URL); OAuth with phone consent; MCP endpoint; read tools; read filter; audit; panel v1 (Connections, Activity, Permissions) | E2E steps 1–2 for reads from claude.ai; P1, P5, P6 tests pass |
+| **M0 Spike** ✅ | S | Prove assumptions | **Done 2026-12-15** (`spike/README.md` §5). All criteria passed on HA 2026.12.2 with Nabu Casa and an iPhone. Carried forward: Android approval and receipts, non-approver tap (C8), Claude desktop, Claude Code through Nabu Casa |
+| **M1 Connect and read** | L | Config flow (approvers, test prompt, presets, labels, URL); OAuth with phone consent, persisted tokens, PRM fallback; MCP endpoint; read tools; read filter; audit; panel v1 (Connections, Activity, Permissions) | E2E steps 1–4 for reads from claude.ai and Claude Code via Nabu Casa; P1, P5, P6 tests pass; B27 passes |
 | **M2 Bypass suite** | M | §20.3 automated against a test HA | All B1–B26 implemented; those relevant to M1 pass |
 | **M3 Allow-tier control** | M | `control`, resolution, freezing, idempotency, rate limits, kill switch | P2 tests; all bypass cases pass |
-| **M4 Ask tier** | L | Proposals, notifications, lifecycle, verification, panel Pending tab, quiet hours, batch | P3, P4 tests; §20.4 passes on iOS and Android |
+| **M4 Ask tier** | L | Proposals, notifications, lifecycle, verification, panel Pending tab, quiet hours, batch | P3, P4 tests; §20.4 passes on iOS and Android, including the non-approver tap (C8) |
 | **M5 Scripts and safety** | M | `run_script`, I7, repairs, diagnostics, external alert guidance | Full E2E checklist passes |
-| **M6 Optional** | M | 2026-07-28 support, in-chat elicitation, static tokens UI polish, `get_logs`/log profile, Marketplace submission | Elicitation shown in claude.ai for confirm tier |
+| **M6 Optional** | M | 2026-07-28 support (`server/discover`), in-chat elicitation, MCP Apps for the approval view (evaluate), static tokens UI polish, `get_logs`/log profile, Marketplace submission | Elicitation shown in claude.ai for confirm tier |
 
 ---
 
@@ -1377,19 +1407,23 @@ Sizes are relative (S ≈ a few evenings, M ≈ a couple of weekends, L ≈ seve
 
 | # | Question / risk | Resolve by |
 |---|---|---|
-| Q1 | Can an integration register path-suffixed `.well-known` routes without colliding with HA's own OAuth metadata and the built-in MCP Server? | M0 |
-| Q2 | Can the config flow read the Nabu Casa remote URL from the cloud integration (and the custom domain if set)? | M0 |
-| Q3 | Does a Companion app action event reliably carry the device owner's `context.user_id`? If not, issue a nonce per device and bind it to the device. | M0 |
+| Q1 | Can an integration register path-suffixed `.well-known` routes without colliding with HA's own OAuth metadata and the built-in MCP Server? | **Resolved (M0):** yes, though our PRM route only wins over HA's catch-all by aiohttp resolution order; startup check plus fallback location (§7.2) |
+| Q2 | Can the config flow read the Nabu Casa remote URL from the cloud integration (and the custom domain if set)? | **Resolved (M0):** yes, `cloud.async_remote_ui_urls()` (custom domains first). Custom domain not tested |
+| Q3 | Does a Companion app action event reliably carry the device owner's `context.user_id`? If not, issue a nonce per device and bind it to the device. | **Resolved (M0) for iOS:** yes. Android untested (M4) |
 | Q4 | Does `authenticationRequired` cover Apple Watch taps? If not, document it and offer "require phone" (no watch) as an option. | M4 |
-| Q5 | Which `mcp` library version does HA core ship, and is a hand-written JSON-RPC handler simpler? Elicitation in Claude needs 2026-07-28. | M0 |
-| Q6 | Is the real client IP available through Nabu Casa for per-IP limits? | M0 |
+| Q5 | Which `mcp` library version does HA core ship, and is a hand-written JSON-RPC handler simpler? Elicitation in Claude needs 2026-07-28. | **Resolved (M0):** core ships none; `mcp` 2.3.0 comes with `mcp_server` only. Hand-written handler |
+| Q6 | Is the real client IP available through Nabu Casa for per-IP limits? | **Resolved (M0):** yes, but hosted Claude traffic rotates across Anthropic addresses, so limits are per token or client (§17.2) |
 | Q7 | Does HA's target extraction expand light, switch and fan helper groups with `expand_group`, or is the recursive fallback always needed? | M1 |
 | Q8 | Can related-entities search see through scripts that call other scripts, for I7? | M5 |
+| Q9 | Does Android send `mobile_app_notification_received`, honour `authenticationRequired`, and replace and clear by tag? | M4 |
+| Q10 | Is a tap from a device owned by a non-approver HA user rejected (C8)? | M4 |
+| Q11 | Does Claude desktop behave like claude.ai web (same client ID and callback)? | M1 |
 | R1 | HA ships monthly; internal helpers can change. Mitigation: pin a supported range, run the bypass suite on every HA beta. | ongoing |
 | R2 | In-process means a bug in MCP Guard is a bug in HA. Mitigation: small codebase, strict typing, no extra dependencies. | ongoing |
 | R3 | HA may add real per-user permissions or scoped tokens. Mitigation: keep the design small enough to retire. | ongoing |
 | R4 | Approval fatigue erodes the ask tier. Mitigation: presets with few asks, fatigue budget, daily prompt alert. | M4 |
 | R5 | Claude client behaviour (timeouts, auth flows) changes. Mitigation: E2E checklist per release. | ongoing |
+| R6 | Claude relies on behaviour we only observed: the `server/discover` probe and fallback, `clientInfo` that varies within one client ID, port-less loopback URIs in Claude Code's metadata. Mitigation: identify by client ID only, tolerate unknown methods and headers, keep the spike's observation recorder as a debug option. | ongoing |
 
 ---
 
