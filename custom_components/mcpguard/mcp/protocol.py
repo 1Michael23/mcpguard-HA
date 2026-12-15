@@ -153,5 +153,6 @@ async def call_tool(rt: Runtime, conn: Connection, params: dict[str, Any], sourc
         ctx.finish(rec, outcome="too_large")
         return tool_result({"error": "result too large"}, "The result is too large; narrow the request.", is_error=True)
     if rec.outcome == "received":
-        ctx.finish(rec, outcome="ok")
+        # Read tools only return what policy lets this profile see, so a completed call is an allow.
+        ctx.finish(rec, decision=rec.decision or "allow", outcome="ok")
     return out

@@ -24,7 +24,7 @@ from ..facts import FactsBuilder
 from ..policy.engine import CONTROL, READ, EntityFacts, Profile, Tier, entity_tier, is_visible
 from ..policy.schema import profile_tools
 from ..readfilter import filter_attributes, sanitize_text, state_value
-from ..resolve import TargetError, normalise_entity_ids
+from ..resolve import TargetError, normalise_entity_ids, reject_templates
 
 if TYPE_CHECKING:
     from ..runtime import Runtime
@@ -421,8 +421,8 @@ TOOLS: dict[str, Tool] = {
             validator=vol.Schema(
                 {
                     vol.Optional("domain"): vol.All(str, vol.Match(r"^[a-z_]{1,64}$")),
-                    vol.Optional("area"): vol.All(str, vol.Length(min=1, max=128)),
-                    vol.Optional("query"): vol.All(str, vol.Length(max=64)),
+                    vol.Optional("area"): vol.All(str, vol.Length(min=1, max=128), reject_templates),
+                    vol.Optional("query"): vol.All(str, vol.Length(max=64), reject_templates),
                     vol.Optional("verb", default=READ): vol.In([READ, CONTROL]),
                     vol.Optional("limit", default=100): _int_range(1, 200),
                 }

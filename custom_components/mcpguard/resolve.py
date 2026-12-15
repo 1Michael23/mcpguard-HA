@@ -18,6 +18,13 @@ class TargetError(ValueError):
     """The target is malformed (rejected before policy, never partially used)."""
 
 
+def reject_templates(value: str) -> str:
+    """Validator for free-text arguments: no template syntax anywhere (B9). Nothing is rendered."""
+    if any(t in value for t in _TEMPLATE):
+        raise TargetError("templates are not allowed")
+    return value
+
+
 def normalise_entity_ids(values: Iterable[str]) -> list[str]:
     """Return normalised IDs. Raises `TargetError` for templates, all/none or duplicates.
 
@@ -31,6 +38,9 @@ def normalise_entity_ids(values: Iterable[str]) -> list[str]:
             raise TargetError("entity IDs must be strings")
         if any(t in raw for t in _TEMPLATE):
             raise TargetError("templates are not allowed")
+        if not raw.isascii():
+            # Before lower(): some look-alikes lower-case to ASCII (KELVIN SIGN -> "k").
+            raise TargetError("entity IDs must be ASCII")
         for part in raw.split(","):
             eid = part.strip().lower()
             if not eid:

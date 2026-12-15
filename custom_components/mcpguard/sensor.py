@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 
 from .audit import AuditRecord
 from .const import DOMAIN, LABEL_NAMES, LABEL_NEVER
+from .entity import service_device_info
 from .runtime import Runtime
 
 DECISION_ATTRIBUTES = ("proposal_id", "client", "decision", "time")
@@ -79,10 +80,9 @@ class _McpGuardSensor(SensorEntity, RestoreEntity):
         self._key = key
         self._attr_unique_id = f"{entry.entry_id}_{key}"
         self._attr_translation_key = key
-
-    @property
-    def suggested_object_id(self) -> str:
-        return f"{DOMAIN}_{self._key}"
+        self._attr_device_info = service_device_info(entry)
+        # Fixed ID (§14.3): a preset entity_id is not prefixed with the device name.
+        self.entity_id = f"sensor.{DOMAIN}_{key}"
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

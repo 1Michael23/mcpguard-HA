@@ -18,6 +18,7 @@ import probatio as vol
 
 from homeassistant.components import websocket_api
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
 
 from .const import DOMAIN
 from .facts import FactsBuilder
@@ -33,6 +34,7 @@ _WS_SUBSCRIPTIONS = f"{DOMAIN}_ws_subscriptions"
 @callback
 def async_register(hass: HomeAssistant) -> None:
     for handler in (
+        ws_status,
         ws_profiles_list,
         ws_connections_list,
         ws_connections_revoke,
@@ -52,6 +54,32 @@ def _rt(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg_id:
     if rt is None:
         connection.send_error(msg_id, "not_loaded", "MCP Guard is not loaded")
     return rt
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/status"})
+@callback
+def ws_status(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Connector URL, the kill switch's current entity ID and open repairs, for the panel header."""
+    if (rt := _rt(hass, connection, msg["id"])) is None:
+        return
+    # Look the switch up by unique ID: the owner may have renamed its entity ID.
+    kill_switch = er.async_get(hass).async_get_entity_id("switch", DOMAIN, f"{rt.entry.entry_id}_enabled")
+    issues = [
+        issue_id
+        for (domain, issue_id), issue in ir.async_get(hass).issues.items()
+        if domain == DOMAIN and issue.active and not issue.dismissed_version
+    ]
+    connection.send_result(
+        msg["id"],
+        {
+            "connector_url": rt.resource if rt.base_url else None,
+            "kill_switch": kill_switch,
+            "enabled": rt.enabled,
+            "policy_valid": rt.policy is not None,
+            "issues": sorted(issues),
+        },
+    )
 
 
 @websocket_api.require_admin

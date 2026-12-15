@@ -16,6 +16,7 @@ interface HassConnection {
 
 interface HomeAssistant {
   callWS<T>(message: Record<string, unknown>): Promise<T>;
+  callService(domain: string, service: string, data?: Record<string, unknown>): Promise<unknown>;
   connection: HassConnection;
   states?: Record<string, HassEntity>;
   language?: string;
@@ -84,6 +85,14 @@ interface AuditRecord {
   detail: Record<string, unknown>;
 }
 
+interface StatusInfo {
+  connector_url: string | null;
+  kill_switch: string | null;
+  enabled: boolean;
+  policy_valid: boolean;
+  issues: string[];
+}
+
 interface PreviewResponse {
   profile: string;
   read: Record<string, string[]>;
@@ -99,6 +108,8 @@ interface SelectOption {
 }
 
 type SelectEvent = CustomEvent<{ value?: string | number }>;
+
+const DECISION_LABEL: Record<string, string> = { allow: "Allowed", deny: "Denied", ask: "Asked" };
 
 const DOMAIN_ICONS: Record<string, string> = {
   automation: "mdi:robot",
@@ -145,6 +156,21 @@ function errorMessage(error: unknown): string {
   return "Something went wrong. Try again.";
 }
 
+// Audit `rule` codes that are not label rules, in words (§15.1).
+const RULE_TEXT: Record<string, string> = {
+  kill_switch: "MCP Guard was off",
+  rate_limit: "rate limited",
+  policy_invalid: "policy invalid",
+  profile_missing: "profile missing",
+  audit_unavailable: "audit storage unavailable",
+};
+
+function ruleText(rule: string): string {
+  if (RULE_TEXT[rule]) return RULE_TEXT[rule];
+  if (rule.startsWith("label:")) return `label ${rule.slice(6).replaceAll("_", " ")}`;
+  return rule.replaceAll("_", " ");
+}
+
 function humanize(value: string): string {
   const text = value.replaceAll("_", " ").trim();
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : value;
@@ -178,6 +204,9 @@ class McpGuardPanel extends LitElement {
     _creating: { state: true },
     _createdToken: { state: true },
     _copied: { state: true },
+    _status: { state: true },
+    _copiedConnect: { state: true },
+    _toggling: { state: true },
   };
 
   declare hass: HomeAssistant | undefined;
@@ -206,6 +235,9 @@ class McpGuardPanel extends LitElement {
   declare _creating: boolean;
   declare _createdToken: string;
   declare _copied: boolean;
+  declare _status: StatusInfo | undefined;
+  declare _copiedConnect: string;
+  declare _toggling: boolean;
 
   private _connected = false;
   private _loadRequested = false;
@@ -241,6 +273,9 @@ class McpGuardPanel extends LitElement {
     this._creating = false;
     this._createdToken = "";
     this._copied = false;
+    this._status = undefined;
+    this._copiedConnect = "";
+    this._toggling = false;
   }
 
   override connectedCallback(): void {
@@ -452,6 +487,7 @@ class McpGuardPanel extends LitElement {
       this._loading = true;
       this._loadError = "";
     }
+    void this._loadStatus(seq);
     try {
       if (this._tab === "connections") {
         const [connections, requests] = await Promise.all([
@@ -504,6 +540,62 @@ class McpGuardPanel extends LitElement {
     } finally {
       if (seq === this._seq) this._loading = false;
     }
+  }
+
+  private async _loadStatus(seq: number): Promise<void> {
+    if (!this.hass) return;
+    try {
+      const status = await this.hass.callWS<StatusInfo>({ type: "mcpguard/status" });
+      if (seq === this._seq || this._status === undefined) this._status = status;
+    } catch {
+      // The tab's own load reports connection problems; the status strip just stays hidden.
+    }
+  }
+
+  /** Live kill-switch state from hass.states, falling back to the last status reply. */
+  private _enabled(): boolean | undefined {
+    const id = this._status?.kill_switch;
+    const state = id ? this.hass?.states?.[id]?.state : undefined;
+    if (state === "on") return true;
+    if (state === "off") return false;
+    return this._status?.enabled;
+  }
+
+  private async _setEnabled(on: boolean): Promise<void> {
+    const id = this._status?.kill_switch;
+    if (!this.hass || !id || this._toggling) return;
+    this._toggling = true;
+    this._actionError = "";
+    try {
+      await this.hass.callService("switch", on ? "turn_on" : "turn_off", { entity_id: id });
+    } catch (error) {
+      this._actionError = errorMessage(error);
+    } finally {
+      this._toggling = false;
+      void this._loadStatus(this._seq);
+    }
+  }
+
+  private async _copyText(key: string, text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      this._copiedConnect = key;
+      window.setTimeout(() => {
+        if (this._copiedConnect === key) this._copiedConnect = "";
+      }, 2000);
+    } catch {
+      this._actionError = "Could not copy automatically. Select the text and copy it manually.";
+    }
+  }
+
+  private _exportActivity(): void {
+    const blob = new Blob([JSON.stringify(this._records, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `mcpguard-activity-${new Date().toISOString().slice(0, 19).replaceAll(":", "")}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   private async _decideRequest(request: ConnectionRequest, decision: "approve" | "reject"): Promise<void> {
@@ -720,25 +812,31 @@ class McpGuardPanel extends LitElement {
     return "mdi:history";
   }
 
-  private _recordDetails(record: AuditRecord): string {
-    return JSON.stringify(
-      {
-        event: record.event,
-        tool: record.tool,
-        decision: record.decision,
-        rule: record.rule,
-        outcome: record.outcome,
-        client: record.client,
-        profile: record.profile,
-        resolved_entities: record.resolved_entities,
-        args: record.args,
-        detail: record.detail,
-        duration_ms: record.duration_ms,
-        proposal_id: record.proposal_id,
-      },
-      null,
-      2,
-    );
+  /** Labelled, non-empty fields of a record; arguments and extra detail stay compact JSON. */
+  private _recordFields(record: AuditRecord): [string, string][] {
+    const isEmpty = (value: unknown): boolean =>
+      value === null ||
+      value === undefined ||
+      value === "" ||
+      (Array.isArray(value) && value.length === 0) ||
+      (typeof value === "object" && !Array.isArray(value) && Object.keys(value as object).length === 0);
+    const fields: [string, unknown][] = [
+      ["Time", this._formatTime(record.ts)],
+      ["Client", record.client],
+      ["Profile", record.profile],
+      ["Tool", record.tool],
+      ["Decision", record.decision ? DECISION_LABEL[record.decision] ?? record.decision : null],
+      ["Rule", record.rule ? ruleText(record.rule) : null],
+      ["Outcome", record.outcome ? humanize(record.outcome) : null],
+      ["Entities", record.resolved_entities.map((id) => this._entityName(id)).join(", ")],
+      ["Arguments", isEmpty(record.args) ? null : JSON.stringify(record.args)],
+      ["Detail", isEmpty(record.detail) ? null : JSON.stringify(record.detail)],
+      ["Approver", record.approver],
+      ["Proposal", record.proposal_id],
+      ["Duration", record.duration_ms !== null && record.duration_ms !== undefined ? `${record.duration_ms} ms` : null],
+      ["Record ID", record.id],
+    ];
+    return fields.filter(([, value]) => !isEmpty(value)).map(([label, value]) => [label, String(value)]);
   }
 
   private _onTabKeydown = (event: KeyboardEvent): void => {
@@ -879,10 +977,56 @@ class McpGuardPanel extends LitElement {
     `;
   }
 
+  private _renderCopyLine(key: string, label: string, text: string) {
+    return html`
+      <div class="copy-line">
+        <div class="copy-label">${label}</div>
+        <div class="token-box">
+          <code>${text}</code>
+          <ha-button appearance="outlined" size="s" @click=${() => void this._copyText(key, text)}>
+            ${this._copiedConnect === key ? "Copied" : "Copy"}
+          </ha-button>
+        </div>
+      </div>
+    `;
+  }
+
+  private _renderConnect() {
+    const status = this._status;
+    if (!status) return nothing;
+    const url = status.connector_url;
+    return html`
+      <ha-card>
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Connect a client</h2>
+            <p class="card-subtitle">New clients need approval on an approver phone before they can connect.</p>
+          </div>
+        </div>
+        <div class="card-body padded connect">
+          ${url
+            ? html`
+                ${this._renderCopyLine("url", "Connector URL", url)}
+                <p class="hint">
+                  <strong>Claude</strong> (web, desktop, mobile): Settings → Connectors → Add custom connector, paste the
+                  URL, then Connect.
+                </p>
+                ${this._renderCopyLine("code", "Claude Code", `claude mcp add --transport http mcpguard ${url}`)}
+              `
+            : html`<ha-alert alert-type="warning">
+                MCP Guard has no HTTPS external URL, so Claude cannot connect. Set up Nabu Casa remote access or an
+                external URL, then reconfigure MCP Guard.
+              </ha-alert>`}
+        </div>
+      </ha-card>
+    `;
+  }
+
   private _renderConnections() {
     const noAsk = this._noAskProfiles();
     return html`
       <div class="stack">
+        ${this._renderConnect()}
         ${this._requests.length
           ? html`
               <ha-card>
@@ -920,7 +1064,7 @@ class McpGuardPanel extends LitElement {
               ? this._renderEmpty(
                   "mdi:link-variant",
                   "No connections yet",
-                  "Connect Claude from the setup instructions, or create a static token for an unattended agent.",
+                  "Connect Claude with the connector URL above, or create a static token for an unattended agent.",
                 )
               : this._connections.map((connection) => this._renderConnectionRow(connection))}
           </div>
@@ -931,13 +1075,14 @@ class McpGuardPanel extends LitElement {
 
   private _renderActivityRecord(record: AuditRecord) {
     const tone = this._recordTone(record);
-    const badge = record.decision ?? humanize(record.event);
+    // Only decisions get a badge; for other events the title already says what happened.
+    const badge = record.decision ? DECISION_LABEL[record.decision] ?? humanize(record.decision) : "";
     const meta: string[] = [this._formatTime(record.ts)];
     if (record.client) meta.push(record.client);
-    if (record.outcome && record.outcome !== "ok" && record.outcome !== record.event) {
+    if (record.outcome && record.outcome !== "ok" && record.outcome !== record.event && record.outcome !== "denied") {
       meta.push(record.outcome.replaceAll("_", " "));
     }
-    if (record.rule) meta.push(record.rule);
+    if (record.rule) meta.push(ruleText(record.rule));
     if (record.duration_ms !== null && record.duration_ms !== undefined) meta.push(`${record.duration_ms} ms`);
     if (record.resolved_entities.length) {
       meta.push(`${record.resolved_entities.length} ${record.resolved_entities.length === 1 ? "entity" : "entities"}`);
@@ -950,12 +1095,14 @@ class McpGuardPanel extends LitElement {
         <div class="row-main">
           <div class="row-title">
             <span>${this._activityTitle(record)}</span>
-            <span class="badge ${tone}">${badge}</span>
+            ${badge ? html`<span class="badge ${tone}">${badge}</span>` : nothing}
           </div>
           <div class="row-meta">${meta.join(" · ")}</div>
           <details class="record-details">
             <summary>Details</summary>
-            <pre>${this._recordDetails(record)}</pre>
+            <dl class="fields">
+              ${this._recordFields(record).map(([label, value]) => html`<dt>${label}</dt><dd>${value}</dd>`)}
+            </dl>
           </details>
         </div>
       </div>
@@ -977,13 +1124,19 @@ class McpGuardPanel extends LitElement {
               <h2 class="card-title">Activity</h2>
               <p class="card-subtitle">Recent tool calls and access events.</p>
             </div>
-            <ha-select
-              class="filter-select"
-              label="Show"
-              .options=${options}
-              .value=${this._decisionFilter}
-              @selected=${this._onDecisionFilterSelected}
-            ></ha-select>
+            <div class="head-actions">
+              <ha-select
+                class="filter-select"
+                label="Show"
+                .options=${options}
+                .value=${this._decisionFilter}
+                @selected=${this._onDecisionFilterSelected}
+              ></ha-select>
+              <ha-button appearance="plain" ?disabled=${this._records.length === 0} @click=${this._exportActivity}>
+                <ha-icon slot="start" icon="mdi:download"></ha-icon>
+                Export
+              </ha-button>
+            </div>
           </div>
           <div class="card-body">
             ${this._records.length === 0
@@ -1269,6 +1422,56 @@ class McpGuardPanel extends LitElement {
     return this._renderPermissions();
   }
 
+  private _renderStatus() {
+    const status = this._status;
+    if (!status) return nothing;
+    const enabled = this._enabled();
+    const issues = status.issues.length;
+    return html`
+      ${enabled === false
+        ? html`<ha-alert alert-type="warning" class="page-alert" title="MCP Guard is off">
+            Every agent call is denied until you turn it back on.
+            <ha-button
+              slot="action"
+              class="alert-action"
+              appearance="filled"
+              variant="brand"
+              ?loading=${this._toggling}
+              ?disabled=${this._toggling || !status.kill_switch}
+              @click=${() => void this._setEnabled(true)}
+              >Turn on</ha-button
+            >
+          </ha-alert>`
+        : nothing}
+      ${!status.policy_valid
+        ? html`<ha-alert alert-type="error" class="page-alert" title="Policy is invalid">
+            MCP Guard denies every agent call until the policy is fixed. See Repairs for the error.
+          </ha-alert>`
+        : nothing}
+      ${issues
+        ? html`<ha-alert alert-type="warning" class="page-alert">
+            ${issues === 1 ? "1 MCP Guard issue needs" : `${issues} MCP Guard issues need`} attention.
+            <a slot="action" class="alert-link" href="/config/repairs">Open Repairs</a>
+          </ha-alert>`
+        : nothing}
+      ${enabled === true
+        ? html`<div class="status-strip">
+            <span class="status-dot"></span>
+            <span>Agent access is on</span>
+            <ha-button
+              appearance="plain"
+              variant="danger"
+              size="s"
+              ?loading=${this._toggling}
+              ?disabled=${this._toggling || !status.kill_switch}
+              @click=${() => void this._setEnabled(false)}
+              >Turn off</ha-button
+            >
+          </div>`
+        : nothing}
+    `;
+  }
+
   private _renderTabPanel() {
     const tab = this._tab;
     return html`
@@ -1284,7 +1487,9 @@ class McpGuardPanel extends LitElement {
         <div class="page-header">
           <div class="heading">
             <div class="title-row">
-              <ha-icon icon="mdi:shield-key"></ha-icon>
+              ${this.narrow
+                ? html`<ha-menu-button .hass=${this.hass} .narrow=${this.narrow}></ha-menu-button>`
+                : html`<ha-icon icon="mdi:shield-key"></ha-icon>`}
               <h1>MCP Guard</h1>
             </div>
             <p class="subtitle">AI access, approvals and activity for Home Assistant</p>
@@ -1293,6 +1498,7 @@ class McpGuardPanel extends LitElement {
             <ha-icon icon="mdi:refresh"></ha-icon>
           </ha-icon-button>
         </div>
+        ${this._renderStatus()}
         <nav
           class="tabs"
           role="tablist"
@@ -1364,6 +1570,11 @@ class McpGuardPanel extends LitElement {
     .title-row ha-icon {
       color: var(--primary-color);
       --mdc-icon-size: 28px;
+    }
+    .title-row ha-menu-button {
+      /* HA hides the sidebar on narrow screens; panels must offer their own toggle. */
+      margin: -8px 0 -8px -8px;
+      color: var(--primary-text-color);
     }
     h1 {
       margin: 0;
@@ -1618,18 +1829,75 @@ class McpGuardPanel extends LitElement {
       font-size: 12px;
       width: fit-content;
     }
-    .record-details pre {
-      background: var(--secondary-background-color, rgba(127, 127, 127, 0.1));
-      border-radius: 6px;
-      font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
-      font-size: 11.5px;
+    .fields {
+      display: grid;
+      font-size: 12.5px;
+      gap: 4px 12px;
+      grid-template-columns: max-content minmax(0, 1fr);
       line-height: 1.45;
       margin: 6px 0 0;
-      max-height: 240px;
-      overflow: auto;
-      padding: 10px;
-      white-space: pre-wrap;
-      word-break: break-word;
+    }
+    .fields dt {
+      color: var(--secondary-text-color);
+    }
+    .fields dd {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    .head-actions {
+      align-items: center;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .connect {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .connect .hint {
+      margin: 0;
+    }
+    .copy-line {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .copy-label {
+      color: var(--secondary-text-color);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .status-strip {
+      align-items: center;
+      color: var(--secondary-text-color);
+      display: flex;
+      font-size: 13px;
+      gap: 8px;
+      margin: -4px 0 8px;
+    }
+    .status-dot {
+      background: var(--success-color, #43a047);
+      border-radius: 50%;
+      height: 8px;
+      width: 8px;
+    }
+    .alert-action {
+      /* ha-alert's action column is narrow; keep "Turn on" on one line. */
+      flex-shrink: 0;
+      min-width: max-content;
+      white-space: nowrap;
+    }
+    .activity-row {
+      align-items: flex-start;
+    }
+    .activity-row .icon-tile {
+      margin-top: 2px;
+    }
+    .alert-link {
+      color: var(--primary-color);
+      font-weight: 500;
+      white-space: nowrap;
     }
     .hint {
       color: var(--secondary-text-color);

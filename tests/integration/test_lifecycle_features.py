@@ -131,6 +131,16 @@ async def test_sensors_track_pending_decisions_and_calls(
         registry_entry = registry.async_get(entity_id)
         assert registry_entry is not None
         assert never.label_id in registry_entry.labels
+        # Entities hang off one service device, so names carry the "MCP Guard" prefix.
+        assert registry_entry.device_id is not None
+        assert state.attributes["friendly_name"].startswith("MCP Guard ")
+    kill = hass.states.get("switch.mcpguard_enabled")
+    assert kill is not None and kill.attributes["friendly_name"] == "MCP Guard Enabled"
+    kill_entry = registry.async_get("switch.mcpguard_enabled")
+    assert kill_entry is not None and kill_entry.device_id is not None
+    device = dr.async_get(hass).async_get(kill_entry.device_id)
+    assert device is not None and device.entry_type is dr.DeviceEntryType.SERVICE
+    assert (DOMAIN, guard.entry_id) in device.identifiers
 
     assert hass.states.get("sensor.mcpguard_pending").state == "0"
     assert hass.states.get("sensor.mcpguard_last_decision").state == "unknown"
@@ -165,6 +175,9 @@ async def test_sensors_track_pending_decisions_and_calls(
     assert last.attributes["client"] == "Claude"
     assert last.attributes["proposal_id"] is None
     assert last.attributes["time"]
+    # The audit record itself says allow, so the panel's "Allowed" filter finds reads.
+    allowed = hass.data[DOMAIN].audit.query(decision="allow")
+    assert [(r["tool"], r["outcome"]) for r in allowed] == [("get_state", "ok")]
 
     await hass.services.async_call("switch", "turn_off", {"entity_id": "switch.mcpguard_enabled"}, blocking=True)
     await call(client, tokens["access_token"], "get_state", {"entity_ids": ["light.missing"]})

@@ -1,5 +1,5 @@
-const N = globalThis, H = N.ShadowRoot && (N.ShadyCSS === void 0 || N.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype, q = /* @__PURE__ */ Symbol(), F = /* @__PURE__ */ new WeakMap();
-let ie = class {
+const L = globalThis, H = L.ShadowRoot && (L.ShadyCSS === void 0 || L.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype, q = /* @__PURE__ */ Symbol(), F = /* @__PURE__ */ new WeakMap();
+let ae = class {
   constructor(e, t, i) {
     if (this._$cssResult$ = !0, i !== q) throw Error("CSSResult is not constructable. Use `unsafeCSS` or `css` instead.");
     this.cssText = e, this.t = t;
@@ -17,28 +17,28 @@ let ie = class {
     return this.cssText;
   }
 };
-const le = (r) => new ie(typeof r == "string" ? r : r + "", void 0, q), ce = (r, ...e) => {
-  const t = r.length === 1 ? r[0] : e.reduce((i, s, o) => i + ((a) => {
-    if (a._$cssResult$ === !0) return a.cssText;
-    if (typeof a == "number") return a;
-    throw Error("Value passed to 'css' function must be a 'css' function result: " + a + ". Use 'unsafeCSS' to pass non-literal values, but take care to ensure page security.");
-  })(s) + r[o + 1], r[0]);
-  return new ie(t, r, q);
-}, de = (r, e) => {
+const he = (r) => new ae(typeof r == "string" ? r : r + "", void 0, q), pe = (r, ...e) => {
+  const t = r.length === 1 ? r[0] : e.reduce((i, s, a) => i + ((o) => {
+    if (o._$cssResult$ === !0) return o.cssText;
+    if (typeof o == "number") return o;
+    throw Error("Value passed to 'css' function must be a 'css' function result: " + o + ". Use 'unsafeCSS' to pass non-literal values, but take care to ensure page security.");
+  })(s) + r[a + 1], r[0]);
+  return new ae(t, r, q);
+}, ue = (r, e) => {
   if (H) r.adoptedStyleSheets = e.map((t) => t instanceof CSSStyleSheet ? t : t.styleSheet);
   else for (const t of e) {
-    const i = document.createElement("style"), s = N.litNonce;
+    const i = document.createElement("style"), s = L.litNonce;
     s !== void 0 && i.setAttribute("nonce", s), i.textContent = t.cssText, r.appendChild(i);
   }
 }, B = H ? (r) => r : (r) => r instanceof CSSStyleSheet ? ((e) => {
   let t = "";
   for (const i of e.cssRules) t += i.cssText;
-  return le(t);
+  return he(t);
 })(r) : r;
-const { is: he, defineProperty: pe, getOwnPropertyDescriptor: ue, getOwnPropertyNames: _e, getOwnPropertySymbols: fe, getPrototypeOf: ve } = Object, M = globalThis, G = M.trustedTypes, me = G ? G.emptyScript : "", ge = M.reactiveElementPolyfillSupport, A = (r, e) => r, D = { toAttribute(r, e) {
+const { is: _e, defineProperty: fe, getOwnPropertyDescriptor: ve, getOwnPropertyNames: me, getOwnPropertySymbols: ge, getPrototypeOf: ye } = Object, M = globalThis, G = M.trustedTypes, be = G ? G.emptyScript : "", $e = M.reactiveElementPolyfillSupport, A = (r, e) => r, D = { toAttribute(r, e) {
   switch (e) {
     case Boolean:
-      r = r ? me : null;
+      r = r ? be : null;
       break;
     case Object:
     case Array:
@@ -63,7 +63,7 @@ const { is: he, defineProperty: pe, getOwnPropertyDescriptor: ue, getOwnProperty
       }
   }
   return t;
-} }, se = (r, e) => !he(r, e), V = { attribute: !0, type: String, converter: D, reflect: !1, useDefault: !1, hasChanged: se };
+} }, oe = (r, e) => !_e(r, e), V = { attribute: !0, type: String, converter: D, reflect: !1, useDefault: !1, hasChanged: oe };
 Symbol.metadata ??= /* @__PURE__ */ Symbol("metadata"), M.litPropertyMetadata ??= /* @__PURE__ */ new WeakMap();
 let $ = class extends HTMLElement {
   static addInitializer(e) {
@@ -75,18 +75,18 @@ let $ = class extends HTMLElement {
   static createProperty(e, t = V) {
     if (t.state && (t.attribute = !1), this._$Ei(), this.prototype.hasOwnProperty(e) && ((t = Object.create(t)).wrapped = !0), this.elementProperties.set(e, t), !t.noAccessor) {
       const i = /* @__PURE__ */ Symbol(), s = this.getPropertyDescriptor(e, i, t);
-      s !== void 0 && pe(this.prototype, e, s);
+      s !== void 0 && fe(this.prototype, e, s);
     }
   }
   static getPropertyDescriptor(e, t, i) {
-    const { get: s, set: o } = ue(this.prototype, e) ?? { get() {
+    const { get: s, set: a } = ve(this.prototype, e) ?? { get() {
       return this[t];
-    }, set(a) {
-      this[t] = a;
+    }, set(o) {
+      this[t] = o;
     } };
-    return { get: s, set(a) {
+    return { get: s, set(o) {
       const d = s?.call(this);
-      o?.call(this, a), this.requestUpdate(e, d, i);
+      a?.call(this, o), this.requestUpdate(e, d, i);
     }, configurable: !0, enumerable: !0 };
   }
   static getPropertyOptions(e) {
@@ -94,13 +94,13 @@ let $ = class extends HTMLElement {
   }
   static _$Ei() {
     if (this.hasOwnProperty(A("elementProperties"))) return;
-    const e = ve(this);
+    const e = ye(this);
     e.finalize(), e.l !== void 0 && (this.l = [...e.l]), this.elementProperties = new Map(e.elementProperties);
   }
   static finalize() {
     if (this.hasOwnProperty(A("finalized"))) return;
     if (this.finalized = !0, this._$Ei(), this.hasOwnProperty(A("properties"))) {
-      const t = this.properties, i = [..._e(t), ...fe(t)];
+      const t = this.properties, i = [...me(t), ...ge(t)];
       for (const s of i) this.createProperty(s, t[s]);
     }
     const e = this[Symbol.metadata];
@@ -146,7 +146,7 @@ let $ = class extends HTMLElement {
   }
   createRenderRoot() {
     const e = this.shadowRoot ?? this.attachShadow(this.constructor.shadowRootOptions);
-    return de(e, this.constructor.elementStyles), e;
+    return ue(e, this.constructor.elementStyles), e;
   }
   connectedCallback() {
     this.renderRoot ??= this.createRenderRoot(), this.enableUpdating(!0), this._$EO?.forEach((e) => e.hostConnected?.());
@@ -162,29 +162,29 @@ let $ = class extends HTMLElement {
   _$ET(e, t) {
     const i = this.constructor.elementProperties.get(e), s = this.constructor._$Eu(e, i);
     if (s !== void 0 && i.reflect === !0) {
-      const o = (i.converter?.toAttribute !== void 0 ? i.converter : D).toAttribute(t, i.type);
-      this._$Em = e, o == null ? this.removeAttribute(s) : this.setAttribute(s, o), this._$Em = null;
+      const a = (i.converter?.toAttribute !== void 0 ? i.converter : D).toAttribute(t, i.type);
+      this._$Em = e, a == null ? this.removeAttribute(s) : this.setAttribute(s, a), this._$Em = null;
     }
   }
   _$AK(e, t) {
     const i = this.constructor, s = i._$Eh.get(e);
     if (s !== void 0 && this._$Em !== s) {
-      const o = i.getPropertyOptions(s), a = typeof o.converter == "function" ? { fromAttribute: o.converter } : o.converter?.fromAttribute !== void 0 ? o.converter : D;
+      const a = i.getPropertyOptions(s), o = typeof a.converter == "function" ? { fromAttribute: a.converter } : a.converter?.fromAttribute !== void 0 ? a.converter : D;
       this._$Em = s;
-      const d = a.fromAttribute(t, o.type);
+      const d = o.fromAttribute(t, a.type);
       this[s] = d ?? this._$Ej?.get(s) ?? d, this._$Em = null;
     }
   }
-  requestUpdate(e, t, i, s = !1, o) {
+  requestUpdate(e, t, i, s = !1, a) {
     if (e !== void 0) {
-      const a = this.constructor;
-      if (s === !1 && (o = this[e]), i ??= a.getPropertyOptions(e), !((i.hasChanged ?? se)(o, t) || i.useDefault && i.reflect && o === this._$Ej?.get(e) && !this.hasAttribute(a._$Eu(e, i)))) return;
+      const o = this.constructor;
+      if (s === !1 && (a = this[e]), i ??= o.getPropertyOptions(e), !((i.hasChanged ?? oe)(a, t) || i.useDefault && i.reflect && a === this._$Ej?.get(e) && !this.hasAttribute(o._$Eu(e, i)))) return;
       this.C(e, t, i);
     }
     this.isUpdatePending === !1 && (this._$ES = this._$EP());
   }
-  C(e, t, { useDefault: i, reflect: s, wrapped: o }, a) {
-    i && !(this._$Ej ??= /* @__PURE__ */ new Map()).has(e) && (this._$Ej.set(e, a ?? t ?? this[e]), o !== !0 || a !== void 0) || (this._$AL.has(e) || (this.hasUpdated || i || (t = void 0), this._$AL.set(e, t)), s === !0 && this._$Em !== e && (this._$Eq ??= /* @__PURE__ */ new Set()).add(e));
+  C(e, t, { useDefault: i, reflect: s, wrapped: a }, o) {
+    i && !(this._$Ej ??= /* @__PURE__ */ new Map()).has(e) && (this._$Ej.set(e, o ?? t ?? this[e]), a !== !0 || o !== void 0) || (this._$AL.has(e) || (this.hasUpdated || i || (t = void 0), this._$AL.set(e, t)), s === !0 && this._$Em !== e && (this._$Eq ??= /* @__PURE__ */ new Set()).add(e));
   }
   async _$EP() {
     this.isUpdatePending = !0;
@@ -203,13 +203,13 @@ let $ = class extends HTMLElement {
     if (!this.isUpdatePending) return;
     if (!this.hasUpdated) {
       if (this.renderRoot ??= this.createRenderRoot(), this._$Ep) {
-        for (const [s, o] of this._$Ep) this[s] = o;
+        for (const [s, a] of this._$Ep) this[s] = a;
         this._$Ep = void 0;
       }
       const i = this.constructor.elementProperties;
-      if (i.size > 0) for (const [s, o] of i) {
-        const { wrapped: a } = o, d = this[s];
-        a !== !0 || this._$AL.has(s) || d === void 0 || this.C(s, void 0, o, d);
+      if (i.size > 0) for (const [s, a] of i) {
+        const { wrapped: o } = a, d = this[s];
+        o !== !0 || this._$AL.has(s) || d === void 0 || this.C(s, void 0, a, d);
       }
     }
     let e = !1;
@@ -246,70 +246,70 @@ let $ = class extends HTMLElement {
   firstUpdated(e) {
   }
 };
-$.elementStyles = [], $.shadowRootOptions = { mode: "open" }, $[A("elementProperties")] = /* @__PURE__ */ new Map(), $[A("finalized")] = /* @__PURE__ */ new Map(), ge?.({ ReactiveElement: $ }), (M.reactiveElementVersions ??= []).push("2.1.2");
-const j = globalThis, J = (r) => r, L = j.trustedTypes, K = L ? L.createPolicy("lit-html", { createHTML: (r) => r }) : void 0, re = "$lit$", v = `lit$${Math.random().toFixed(9).slice(2)}$`, oe = "?" + v, ye = `<${oe}>`, y = document, S = () => y.createComment(""), P = (r) => r === null || typeof r != "object" && typeof r != "function", W = Array.isArray, be = (r) => W(r) || typeof r?.[Symbol.iterator] == "function", O = `[ 	
-\f\r]`, k = /<(?:(!--|\/[^a-zA-Z])|(\/?[a-zA-Z][^>\s]*)|(\/?$))/g, Z = /-->/g, Q = />/g, m = RegExp(`>|${O}(?:([^\\s"'>=/]+)(${O}*=${O}*(?:[^ 	
-\f\r"'\`<>=]|("|')|))|$)`, "g"), X = /'/g, Y = /"/g, ae = /^(?:script|style|textarea|title)$/i, $e = (r) => (e, ...t) => ({ _$litType$: r, strings: e, values: t }), l = $e(1), w = /* @__PURE__ */ Symbol.for("lit-noChange"), c = /* @__PURE__ */ Symbol.for("lit-nothing"), ee = /* @__PURE__ */ new WeakMap(), g = y.createTreeWalker(y, 129);
-function ne(r, e) {
-  if (!W(r) || !r.hasOwnProperty("raw")) throw Error("invalid template strings array");
+$.elementStyles = [], $.shadowRootOptions = { mode: "open" }, $[A("elementProperties")] = /* @__PURE__ */ new Map(), $[A("finalized")] = /* @__PURE__ */ new Map(), $e?.({ ReactiveElement: $ }), (M.reactiveElementVersions ??= []).push("2.1.2");
+const j = globalThis, J = (r) => r, O = j.trustedTypes, K = O ? O.createPolicy("lit-html", { createHTML: (r) => r }) : void 0, ne = "$lit$", v = `lit$${Math.random().toFixed(9).slice(2)}$`, le = "?" + v, we = `<${le}>`, b = document, C = () => b.createComment(""), S = (r) => r === null || typeof r != "object" && typeof r != "function", I = Array.isArray, xe = (r) => I(r) || typeof r?.[Symbol.iterator] == "function", z = `[ 	
+\f\r]`, k = /<(?:(!--|\/[^a-zA-Z])|(\/?[a-zA-Z][^>\s]*)|(\/?$))/g, Z = /-->/g, X = />/g, m = RegExp(`>|${z}(?:([^\\s"'>=/]+)(${z}*=${z}*(?:[^ 	
+\f\r"'\`<>=]|("|')|))|$)`, "g"), Q = /'/g, Y = /"/g, ce = /^(?:script|style|textarea|title)$/i, ke = (r) => (e, ...t) => ({ _$litType$: r, strings: e, values: t }), n = ke(1), w = /* @__PURE__ */ Symbol.for("lit-noChange"), l = /* @__PURE__ */ Symbol.for("lit-nothing"), ee = /* @__PURE__ */ new WeakMap(), y = b.createTreeWalker(b, 129);
+function de(r, e) {
+  if (!I(r) || !r.hasOwnProperty("raw")) throw Error("invalid template strings array");
   return K !== void 0 ? K.createHTML(e) : e;
 }
-const we = (r, e) => {
+const Ae = (r, e) => {
   const t = r.length - 1, i = [];
-  let s, o = e === 2 ? "<svg>" : e === 3 ? "<math>" : "", a = k;
+  let s, a = e === 2 ? "<svg>" : e === 3 ? "<math>" : "", o = k;
   for (let d = 0; d < t; d++) {
-    const n = r[d];
+    const c = r[d];
     let p, u, h = -1, _ = 0;
-    for (; _ < n.length && (a.lastIndex = _, u = a.exec(n), u !== null); ) _ = a.lastIndex, a === k ? u[1] === "!--" ? a = Z : u[1] !== void 0 ? a = Q : u[2] !== void 0 ? (ae.test(u[2]) && (s = RegExp("</" + u[2], "g")), a = m) : u[3] !== void 0 && (a = m) : a === m ? u[0] === ">" ? (a = s ?? k, h = -1) : u[1] === void 0 ? h = -2 : (h = a.lastIndex - u[2].length, p = u[1], a = u[3] === void 0 ? m : u[3] === '"' ? Y : X) : a === Y || a === X ? a = m : a === Z || a === Q ? a = k : (a = m, s = void 0);
-    const f = a === m && r[d + 1].startsWith("/>") ? " " : "";
-    o += a === k ? n + ye : h >= 0 ? (i.push(p), n.slice(0, h) + re + n.slice(h) + v + f) : n + v + (h === -2 ? d : f);
+    for (; _ < c.length && (o.lastIndex = _, u = o.exec(c), u !== null); ) _ = o.lastIndex, o === k ? u[1] === "!--" ? o = Z : u[1] !== void 0 ? o = X : u[2] !== void 0 ? (ce.test(u[2]) && (s = RegExp("</" + u[2], "g")), o = m) : u[3] !== void 0 && (o = m) : o === m ? u[0] === ">" ? (o = s ?? k, h = -1) : u[1] === void 0 ? h = -2 : (h = o.lastIndex - u[2].length, p = u[1], o = u[3] === void 0 ? m : u[3] === '"' ? Y : Q) : o === Y || o === Q ? o = m : o === Z || o === X ? o = k : (o = m, s = void 0);
+    const f = o === m && r[d + 1].startsWith("/>") ? " " : "";
+    a += o === k ? c + we : h >= 0 ? (i.push(p), c.slice(0, h) + ne + c.slice(h) + v + f) : c + v + (h === -2 ? d : f);
   }
-  return [ne(r, o + (r[t] || "<?>") + (e === 2 ? "</svg>" : e === 3 ? "</math>" : "")), i];
+  return [de(r, a + (r[t] || "<?>") + (e === 2 ? "</svg>" : e === 3 ? "</math>" : "")), i];
 };
-class T {
+class P {
   constructor({ strings: e, _$litType$: t }, i) {
     let s;
     this.parts = [];
-    let o = 0, a = 0;
-    const d = e.length - 1, n = this.parts, [p, u] = we(e, t);
-    if (this.el = T.createElement(p, i), g.currentNode = this.el.content, t === 2 || t === 3) {
+    let a = 0, o = 0;
+    const d = e.length - 1, c = this.parts, [p, u] = Ae(e, t);
+    if (this.el = P.createElement(p, i), y.currentNode = this.el.content, t === 2 || t === 3) {
       const h = this.el.content.firstChild;
       h.replaceWith(...h.childNodes);
     }
-    for (; (s = g.nextNode()) !== null && n.length < d; ) {
+    for (; (s = y.nextNode()) !== null && c.length < d; ) {
       if (s.nodeType === 1) {
-        if (s.hasAttributes()) for (const h of s.getAttributeNames()) if (h.endsWith(re)) {
-          const _ = u[a++], f = s.getAttribute(h).split(v), R = /([.?@])?(.*)/.exec(_);
-          n.push({ type: 1, index: o, name: R[2], strings: f, ctor: R[1] === "." ? ke : R[1] === "?" ? Ae : R[1] === "@" ? Ee : z }), s.removeAttribute(h);
-        } else h.startsWith(v) && (n.push({ type: 6, index: o }), s.removeAttribute(h));
-        if (ae.test(s.tagName)) {
+        if (s.hasAttributes()) for (const h of s.getAttributeNames()) if (h.endsWith(ne)) {
+          const _ = u[o++], f = s.getAttribute(h).split(v), R = /([.?@])?(.*)/.exec(_);
+          c.push({ type: 1, index: a, name: R[2], strings: f, ctor: R[1] === "." ? Ce : R[1] === "?" ? Se : R[1] === "@" ? Pe : U }), s.removeAttribute(h);
+        } else h.startsWith(v) && (c.push({ type: 6, index: a }), s.removeAttribute(h));
+        if (ce.test(s.tagName)) {
           const h = s.textContent.split(v), _ = h.length - 1;
           if (_ > 0) {
-            s.textContent = L ? L.emptyScript : "";
-            for (let f = 0; f < _; f++) s.append(h[f], S()), g.nextNode(), n.push({ type: 2, index: ++o });
-            s.append(h[_], S());
+            s.textContent = O ? O.emptyScript : "";
+            for (let f = 0; f < _; f++) s.append(h[f], C()), y.nextNode(), c.push({ type: 2, index: ++a });
+            s.append(h[_], C());
           }
         }
-      } else if (s.nodeType === 8) if (s.data === oe) n.push({ type: 2, index: o });
+      } else if (s.nodeType === 8) if (s.data === le) c.push({ type: 2, index: a });
       else {
         let h = -1;
-        for (; (h = s.data.indexOf(v, h + 1)) !== -1; ) n.push({ type: 7, index: o }), h += v.length - 1;
+        for (; (h = s.data.indexOf(v, h + 1)) !== -1; ) c.push({ type: 7, index: a }), h += v.length - 1;
       }
-      o++;
+      a++;
     }
   }
   static createElement(e, t) {
-    const i = y.createElement("template");
+    const i = b.createElement("template");
     return i.innerHTML = e, i;
   }
 }
 function x(r, e, t = r, i) {
   if (e === w) return e;
   let s = i !== void 0 ? t._$Co?.[i] : t._$Cl;
-  const o = P(e) ? void 0 : e._$litDirective$;
-  return s?.constructor !== o && (s?._$AO?.(!1), o === void 0 ? s = void 0 : (s = new o(r), s._$AT(r, t, i)), i !== void 0 ? (t._$Co ??= [])[i] = s : t._$Cl = s), s !== void 0 && (e = x(r, s._$AS(r, e.values), s, i)), e;
+  const a = S(e) ? void 0 : e._$litDirective$;
+  return s?.constructor !== a && (s?._$AO?.(!1), a === void 0 ? s = void 0 : (s = new a(r), s._$AT(r, t, i)), i !== void 0 ? (t._$Co ??= [])[i] = s : t._$Cl = s), s !== void 0 && (e = x(r, s._$AS(r, e.values), s, i)), e;
 }
-class xe {
+class Ee {
   constructor(e, t) {
     this._$AV = [], this._$AN = void 0, this._$AD = e, this._$AM = t;
   }
@@ -320,29 +320,29 @@ class xe {
     return this._$AM._$AU;
   }
   u(e) {
-    const { el: { content: t }, parts: i } = this._$AD, s = (e?.creationScope ?? y).importNode(t, !0);
-    g.currentNode = s;
-    let o = g.nextNode(), a = 0, d = 0, n = i[0];
-    for (; n !== void 0; ) {
-      if (a === n.index) {
+    const { el: { content: t }, parts: i } = this._$AD, s = (e?.creationScope ?? b).importNode(t, !0);
+    y.currentNode = s;
+    let a = y.nextNode(), o = 0, d = 0, c = i[0];
+    for (; c !== void 0; ) {
+      if (o === c.index) {
         let p;
-        n.type === 2 ? p = new C(o, o.nextSibling, this, e) : n.type === 1 ? p = new n.ctor(o, n.name, n.strings, this, e) : n.type === 6 && (p = new Se(o, this, e)), this._$AV.push(p), n = i[++d];
+        c.type === 2 ? p = new T(a, a.nextSibling, this, e) : c.type === 1 ? p = new c.ctor(a, c.name, c.strings, this, e) : c.type === 6 && (p = new Te(a, this, e)), this._$AV.push(p), c = i[++d];
       }
-      a !== n?.index && (o = g.nextNode(), a++);
+      o !== c?.index && (a = y.nextNode(), o++);
     }
-    return g.currentNode = y, s;
+    return y.currentNode = b, s;
   }
   p(e) {
     let t = 0;
     for (const i of this._$AV) i !== void 0 && (i.strings !== void 0 ? (i._$AI(e, i, t), t += i.strings.length - 2) : i._$AI(e[t])), t++;
   }
 }
-class C {
+class T {
   get _$AU() {
     return this._$AM?._$AU ?? this._$Cv;
   }
   constructor(e, t, i, s) {
-    this.type = 2, this._$AH = c, this._$AN = void 0, this._$AA = e, this._$AB = t, this._$AM = i, this.options = s, this._$Cv = s?.isConnected ?? !0;
+    this.type = 2, this._$AH = l, this._$AN = void 0, this._$AA = e, this._$AB = t, this._$AM = i, this.options = s, this._$Cv = s?.isConnected ?? !0;
   }
   get parentNode() {
     let e = this._$AA.parentNode;
@@ -356,7 +356,7 @@ class C {
     return this._$AB;
   }
   _$AI(e, t = this) {
-    e = x(this, e, t), P(e) ? e === c || e == null || e === "" ? (this._$AH !== c && this._$AR(), this._$AH = c) : e !== this._$AH && e !== w && this._(e) : e._$litType$ !== void 0 ? this.$(e) : e.nodeType !== void 0 ? this.T(e) : be(e) ? this.k(e) : this._(e);
+    e = x(this, e, t), S(e) ? e === l || e == null || e === "" ? (this._$AH !== l && this._$AR(), this._$AH = l) : e !== this._$AH && e !== w && this._(e) : e._$litType$ !== void 0 ? this.$(e) : e.nodeType !== void 0 ? this.T(e) : xe(e) ? this.k(e) : this._(e);
   }
   O(e) {
     return this._$AA.parentNode.insertBefore(e, this._$AB);
@@ -365,25 +365,25 @@ class C {
     this._$AH !== e && (this._$AR(), this._$AH = this.O(e));
   }
   _(e) {
-    this._$AH !== c && P(this._$AH) ? this._$AA.nextSibling.data = e : this.T(y.createTextNode(e)), this._$AH = e;
+    this._$AH !== l && S(this._$AH) ? this._$AA.nextSibling.data = e : this.T(b.createTextNode(e)), this._$AH = e;
   }
   $(e) {
-    const { values: t, _$litType$: i } = e, s = typeof i == "number" ? this._$AC(e) : (i.el === void 0 && (i.el = T.createElement(ne(i.h, i.h[0]), this.options)), i);
+    const { values: t, _$litType$: i } = e, s = typeof i == "number" ? this._$AC(e) : (i.el === void 0 && (i.el = P.createElement(de(i.h, i.h[0]), this.options)), i);
     if (this._$AH?._$AD === s) this._$AH.p(t);
     else {
-      const o = new xe(s, this), a = o.u(this.options);
-      o.p(t), this.T(a), this._$AH = o;
+      const a = new Ee(s, this), o = a.u(this.options);
+      a.p(t), this.T(o), this._$AH = a;
     }
   }
   _$AC(e) {
     let t = ee.get(e.strings);
-    return t === void 0 && ee.set(e.strings, t = new T(e)), t;
+    return t === void 0 && ee.set(e.strings, t = new P(e)), t;
   }
   k(e) {
-    W(this._$AH) || (this._$AH = [], this._$AR());
+    I(this._$AH) || (this._$AH = [], this._$AR());
     const t = this._$AH;
     let i, s = 0;
-    for (const o of e) s === t.length ? t.push(i = new C(this.O(S()), this.O(S()), this, this.options)) : i = t[s], i._$AI(o), s++;
+    for (const a of e) s === t.length ? t.push(i = new T(this.O(C()), this.O(C()), this, this.options)) : i = t[s], i._$AI(a), s++;
     s < t.length && (this._$AR(i && i._$AB.nextSibling, s), t.length = s);
   }
   _$AR(e = this._$AA.nextSibling, t) {
@@ -396,61 +396,61 @@ class C {
     this._$AM === void 0 && (this._$Cv = e, this._$AP?.(e));
   }
 }
-class z {
+class U {
   get tagName() {
     return this.element.tagName;
   }
   get _$AU() {
     return this._$AM._$AU;
   }
-  constructor(e, t, i, s, o) {
-    this.type = 1, this._$AH = c, this._$AN = void 0, this.element = e, this.name = t, this._$AM = s, this.options = o, i.length > 2 || i[0] !== "" || i[1] !== "" ? (this._$AH = Array(i.length - 1).fill(new String()), this.strings = i) : this._$AH = c;
+  constructor(e, t, i, s, a) {
+    this.type = 1, this._$AH = l, this._$AN = void 0, this.element = e, this.name = t, this._$AM = s, this.options = a, i.length > 2 || i[0] !== "" || i[1] !== "" ? (this._$AH = Array(i.length - 1).fill(new String()), this.strings = i) : this._$AH = l;
   }
   _$AI(e, t = this, i, s) {
-    const o = this.strings;
-    let a = !1;
-    if (o === void 0) e = x(this, e, t, 0), a = !P(e) || e !== this._$AH && e !== w, a && (this._$AH = e);
+    const a = this.strings;
+    let o = !1;
+    if (a === void 0) e = x(this, e, t, 0), o = !S(e) || e !== this._$AH && e !== w, o && (this._$AH = e);
     else {
       const d = e;
-      let n, p;
-      for (e = o[0], n = 0; n < o.length - 1; n++) p = x(this, d[i + n], t, n), p === w && (p = this._$AH[n]), a ||= !P(p) || p !== this._$AH[n], p === c ? e = c : e !== c && (e += (p ?? "") + o[n + 1]), this._$AH[n] = p;
+      let c, p;
+      for (e = a[0], c = 0; c < a.length - 1; c++) p = x(this, d[i + c], t, c), p === w && (p = this._$AH[c]), o ||= !S(p) || p !== this._$AH[c], p === l ? e = l : e !== l && (e += (p ?? "") + a[c + 1]), this._$AH[c] = p;
     }
-    a && !s && this.j(e);
+    o && !s && this.j(e);
   }
   j(e) {
-    e === c ? this.element.removeAttribute(this.name) : this.element.setAttribute(this.name, e ?? "");
+    e === l ? this.element.removeAttribute(this.name) : this.element.setAttribute(this.name, e ?? "");
   }
 }
-class ke extends z {
+class Ce extends U {
   constructor() {
     super(...arguments), this.type = 3;
   }
   j(e) {
-    this.element[this.name] = e === c ? void 0 : e;
+    this.element[this.name] = e === l ? void 0 : e;
   }
 }
-class Ae extends z {
+class Se extends U {
   constructor() {
     super(...arguments), this.type = 4;
   }
   j(e) {
-    this.element.toggleAttribute(this.name, !!e && e !== c);
+    this.element.toggleAttribute(this.name, !!e && e !== l);
   }
 }
-class Ee extends z {
-  constructor(e, t, i, s, o) {
-    super(e, t, i, s, o), this.type = 5;
+class Pe extends U {
+  constructor(e, t, i, s, a) {
+    super(e, t, i, s, a), this.type = 5;
   }
   _$AI(e, t = this) {
-    if ((e = x(this, e, t, 0) ?? c) === w) return;
-    const i = this._$AH, s = e === c && i !== c || e.capture !== i.capture || e.once !== i.once || e.passive !== i.passive, o = e !== c && (i === c || s);
-    s && this.element.removeEventListener(this.name, this, i), o && this.element.addEventListener(this.name, this, e), this._$AH = e;
+    if ((e = x(this, e, t, 0) ?? l) === w) return;
+    const i = this._$AH, s = e === l && i !== l || e.capture !== i.capture || e.once !== i.once || e.passive !== i.passive, a = e !== l && (i === l || s);
+    s && this.element.removeEventListener(this.name, this, i), a && this.element.addEventListener(this.name, this, e), this._$AH = e;
   }
   handleEvent(e) {
     typeof this._$AH == "function" ? this._$AH.call(this.options?.host ?? this.element, e) : this._$AH.handleEvent(e);
   }
 }
-class Se {
+class Te {
   constructor(e, t, i) {
     this.element = e, this.type = 6, this._$AN = void 0, this._$AM = t, this.options = i;
   }
@@ -461,18 +461,18 @@ class Se {
     x(this, e);
   }
 }
-const Pe = j.litHtmlPolyfillSupport;
-Pe?.(T, C), (j.litHtmlVersions ??= []).push("3.3.3");
-const Te = (r, e, t) => {
+const Re = j.litHtmlPolyfillSupport;
+Re?.(P, T), (j.litHtmlVersions ??= []).push("3.3.3");
+const Ne = (r, e, t) => {
   const i = t?.renderBefore ?? e;
   let s = i._$litPart$;
   if (s === void 0) {
-    const o = t?.renderBefore ?? null;
-    i._$litPart$ = s = new C(e.insertBefore(S(), o), o, void 0, t ?? {});
+    const a = t?.renderBefore ?? null;
+    i._$litPart$ = s = new T(e.insertBefore(C(), a), a, void 0, t ?? {});
   }
   return s._$AI(r), s;
 };
-const I = globalThis;
+const W = globalThis;
 class E extends $ {
   constructor() {
     super(...arguments), this.renderOptions = { host: this }, this._$Do = void 0;
@@ -483,7 +483,7 @@ class E extends $ {
   }
   update(e) {
     const t = this.render();
-    this.hasUpdated || (this.renderOptions.isConnected = this.isConnected), super.update(e), this._$Do = Te(t, this.renderRoot, this.renderOptions);
+    this.hasUpdated || (this.renderOptions.isConnected = this.isConnected), super.update(e), this._$Do = Ne(t, this.renderRoot, this.renderOptions);
   }
   connectedCallback() {
     super.connectedCallback(), this._$Do?.setConnected(!0);
@@ -495,11 +495,11 @@ class E extends $ {
     return w;
   }
 }
-E._$litElement$ = !0, E.finalized = !0, I.litElementHydrateSupport?.({ LitElement: E });
-const Ce = I.litElementPolyfillSupport;
-Ce?.({ LitElement: E });
-(I.litElementVersions ??= []).push("4.2.2");
-const Re = {
+E._$litElement$ = !0, E.finalized = !0, W.litElementHydrateSupport?.({ LitElement: E });
+const Le = W.litElementPolyfillSupport;
+Le?.({ LitElement: E });
+(W.litElementVersions ??= []).push("4.2.2");
+const te = { allow: "Allowed", deny: "Denied", ask: "Asked" }, Oe = {
   automation: "mdi:robot",
   binary_sensor: "mdi:checkbox-marked-circle-outline",
   button: "mdi:gesture-tap-button",
@@ -524,14 +524,14 @@ const Re = {
   switch: "mdi:toggle-switch",
   vacuum: "mdi:robot-vacuum"
 };
-function te(r) {
+function ie(r) {
   try {
     Promise.resolve(r()).catch(() => {
     });
   } catch {
   }
 }
-function b(r) {
+function g(r) {
   if (typeof r == "string") return r;
   if (r !== null && typeof r == "object") {
     const e = r.message;
@@ -541,11 +541,21 @@ function b(r) {
   }
   return "Something went wrong. Try again.";
 }
-function U(r) {
+const se = {
+  kill_switch: "MCP Guard was off",
+  rate_limit: "rate limited",
+  policy_invalid: "policy invalid",
+  profile_missing: "profile missing",
+  audit_unavailable: "audit storage unavailable"
+};
+function re(r) {
+  return se[r] ? se[r] : r.startsWith("label:") ? `label ${r.slice(6).replaceAll("_", " ")}` : r.replaceAll("_", " ");
+}
+function N(r) {
   const e = r.replaceAll("_", " ").trim();
   return e ? e.charAt(0).toUpperCase() + e.slice(1) : r;
 }
-class Ne extends E {
+class Me extends E {
   constructor() {
     super(), this._connected = !1, this._loadRequested = !1, this._seq = 0, this._liveGeneration = 0, this._liveReloadPending = !1, this._onLocation = () => {
       if (!this._connected) return;
@@ -557,11 +567,11 @@ class Ne extends E {
       const i = ["connections", "activity", "permissions"];
       let s = i.indexOf(this._tab);
       e.key === "Home" ? s = 0 : e.key === "End" ? s = i.length - 1 : s = (s + (e.key === "ArrowRight" ? 1 : -1) + i.length) % i.length;
-      const o = i[s];
-      this._navigate(o), this.updateComplete.then(() => {
-        this.renderRoot.querySelector(`#tab-${o}`)?.focus();
+      const a = i[s];
+      this._navigate(a), this.updateComplete.then(() => {
+        this.renderRoot.querySelector(`#tab-${a}`)?.focus();
       });
-    }, this._tab = "connections", this._loading = !1, this._loadError = "", this._actionError = "", this._profiles = [], this._clients = [], this._connections = [], this._requests = [], this._records = [], this._preview = void 0, this._previewProfile = "", this._decisionFilter = "all", this._busy = "", this._revokeTarget = void 0, this._revokeError = "", this._createOpen = !1, this._createName = "", this._createProfile = "", this._createError = "", this._creating = !1, this._createdToken = "", this._copied = !1;
+    }, this._tab = "connections", this._loading = !1, this._loadError = "", this._actionError = "", this._profiles = [], this._clients = [], this._connections = [], this._requests = [], this._records = [], this._preview = void 0, this._previewProfile = "", this._decisionFilter = "all", this._busy = "", this._revokeTarget = void 0, this._revokeError = "", this._createOpen = !1, this._createName = "", this._createProfile = "", this._createError = "", this._creating = !1, this._createdToken = "", this._copied = !1, this._status = void 0, this._copiedConnect = "", this._toggling = !1;
   }
   static {
     this.properties = {
@@ -590,7 +600,10 @@ class Ne extends E {
       _createError: { state: !0 },
       _creating: { state: !0 },
       _createdToken: { state: !0 },
-      _copied: { state: !0 }
+      _copied: { state: !0 },
+      _status: { state: !0 },
+      _copiedConnect: { state: !0 },
+      _toggling: { state: !0 }
     };
   }
   connectedCallback() {
@@ -606,8 +619,8 @@ class Ne extends E {
     const e = window.location.pathname, t = "/mcpguard";
     let i = e.startsWith(t) ? e.slice(t.length) : e;
     if (!e.startsWith(t) && this.route?.path) {
-      const o = this.route.path;
-      i = o.startsWith(t) ? o.slice(t.length) : o;
+      const a = this.route.path;
+      i = a.startsWith(t) ? a.slice(t.length) : a;
     }
     const s = i.replace(/^\/+|\/+$/g, "").split("/")[0];
     return s === "activity" || s === "permissions" || s === "connections" ? s : "connections";
@@ -635,7 +648,7 @@ class Ne extends E {
   _dropLiveSubscription() {
     this._liveGeneration++, this._clearLiveTimers();
     const e = this._liveUnsub;
-    this._liveUnsub = void 0, this._liveSub = void 0, e && te(e);
+    this._liveUnsub = void 0, this._liveSub = void 0, e && ie(e);
   }
   _subscribeLive() {
     if (!this._connected || !this.hass || this._liveSub !== void 0) return;
@@ -653,7 +666,7 @@ class Ne extends E {
     }
     this._liveSub = t, t.then((i) => {
       if (!this._connected || e !== this._liveGeneration) {
-        te(i);
+        ie(i);
         return;
       }
       this._liveUnsub = i, this._liveReloadPending && (this._liveReloadPending = !1, this._load(!1));
@@ -696,31 +709,31 @@ class Ne extends E {
   async _load(e) {
     if (!this.hass || !this._connected) return;
     const t = this.hass, i = ++this._seq;
-    e && (this._loading = !0, this._loadError = "");
+    e && (this._loading = !0, this._loadError = ""), this._loadStatus(i);
     try {
       if (this._tab === "connections") {
-        const [s, o] = await Promise.all([
+        const [s, a] = await Promise.all([
           t.callWS({ type: "mcpguard/connections/list" }),
           t.callWS({ type: "mcpguard/connections/requests/list" })
         ]);
         if (i !== this._seq) return;
-        this._connections = s.connections, this._requests = o.requests;
-        let a = "";
+        this._connections = s.connections, this._requests = a.requests;
+        let o = "";
         try {
           const d = await t.callWS({ type: "mcpguard/profiles/list" });
           if (i !== this._seq) return;
           this._profiles = d.profiles, this._clients = d.clients, this._ensureCreateProfile();
         } catch (d) {
-          a = b(d);
+          o = g(d);
         }
         if (i !== this._seq) return;
-        this._loadError = a;
+        this._loadError = o;
       } else if (this._tab === "activity") {
         const s = { type: "mcpguard/audit/query", limit: 100 };
         this._decisionFilter !== "all" && (s.decision = this._decisionFilter);
-        const o = await t.callWS(s);
+        const a = await t.callWS(s);
         if (i !== this._seq) return;
-        this._records = o.records, this._loadError = "";
+        this._records = a.records, this._loadError = "";
       } else {
         const s = await t.callWS({ type: "mcpguard/profiles/list" });
         if (i !== this._seq) return;
@@ -728,18 +741,57 @@ class Ne extends E {
           this._preview = void 0, this._loadError = "";
           return;
         }
-        const o = await t.callWS({
+        const a = await t.callWS({
           type: "mcpguard/policy/preview",
           profile: this._previewProfile
         });
         if (i !== this._seq) return;
-        this._preview = o, this._loadError = "";
+        this._preview = a, this._loadError = "";
       }
     } catch (s) {
-      i === this._seq && (this._loadError = b(s));
+      i === this._seq && (this._loadError = g(s));
     } finally {
       i === this._seq && (this._loading = !1);
     }
+  }
+  async _loadStatus(e) {
+    if (this.hass)
+      try {
+        const t = await this.hass.callWS({ type: "mcpguard/status" });
+        (e === this._seq || this._status === void 0) && (this._status = t);
+      } catch {
+      }
+  }
+  /** Live kill-switch state from hass.states, falling back to the last status reply. */
+  _enabled() {
+    const e = this._status?.kill_switch, t = e ? this.hass?.states?.[e]?.state : void 0;
+    return t === "on" ? !0 : t === "off" ? !1 : this._status?.enabled;
+  }
+  async _setEnabled(e) {
+    const t = this._status?.kill_switch;
+    if (!(!this.hass || !t || this._toggling)) {
+      this._toggling = !0, this._actionError = "";
+      try {
+        await this.hass.callService("switch", e ? "turn_on" : "turn_off", { entity_id: t });
+      } catch (i) {
+        this._actionError = g(i);
+      } finally {
+        this._toggling = !1, this._loadStatus(this._seq);
+      }
+    }
+  }
+  async _copyText(e, t) {
+    try {
+      await navigator.clipboard.writeText(t), this._copiedConnect = e, window.setTimeout(() => {
+        this._copiedConnect === e && (this._copiedConnect = "");
+      }, 2e3);
+    } catch {
+      this._actionError = "Could not copy automatically. Select the text and copy it manually.";
+    }
+  }
+  _exportActivity() {
+    const e = new Blob([JSON.stringify(this._records, null, 2)], { type: "application/json" }), t = URL.createObjectURL(e), i = document.createElement("a");
+    i.href = t, i.download = `mcpguard-activity-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replaceAll(":", "")}.json`, i.click(), window.setTimeout(() => URL.revokeObjectURL(t), 1e3);
   }
   async _decideRequest(e, t) {
     if (!(!this.hass || this._busy)) {
@@ -751,7 +803,7 @@ class Ne extends E {
           decision: t
         });
       } catch (i) {
-        this._actionError = b(i);
+        this._actionError = g(i);
       } finally {
         this._busy = "", await this._load(!1);
       }
@@ -769,7 +821,7 @@ class Ne extends E {
           profile: i
         });
       } catch (s) {
-        this._actionError = b(s);
+        this._actionError = g(s);
       } finally {
         this._busy = "", await this._load(!1);
       }
@@ -788,7 +840,7 @@ class Ne extends E {
       try {
         await this.hass.callWS({ type: "mcpguard/connections/revoke", connection_id: e.id }), this._closeRevoke();
       } catch (t) {
-        this._revokeError = b(t);
+        this._revokeError = g(t);
       } finally {
         this._busy = "", await this._load(!1);
       }
@@ -820,7 +872,7 @@ class Ne extends E {
       });
       this._createdToken = t.token, this._copied = !1, await this._load(!1);
     } catch (t) {
-      this._createError = b(t);
+      this._createError = g(t);
     } finally {
       this._creating = !1;
     }
@@ -871,10 +923,10 @@ class Ne extends E {
     if (i < 6e4) return "Just now";
     const s = Math.floor(i / 6e4);
     if (s < 60) return `${s} min ago`;
-    const o = Math.floor(s / 60);
-    if (o < 24) return `${o} h ago`;
-    const a = Math.floor(o / 24);
-    return a < 30 ? `${a} d ago` : this._formatDate(e);
+    const a = Math.floor(s / 60);
+    if (a < 24) return `${a} h ago`;
+    const o = Math.floor(a / 24);
+    return o < 30 ? `${o} d ago` : this._formatDate(e);
   }
   _entityName(e) {
     const t = this.hass?.states?.[e]?.attributes?.friendly_name;
@@ -882,10 +934,10 @@ class Ne extends E {
   }
   _domainIcon(e) {
     const t = e.split(".")[0] ?? "";
-    return Re[t] ?? "mdi:cube-outline";
+    return Oe[t] ?? "mdi:cube-outline";
   }
   _activityTitle(e) {
-    return e.event === "tool_call" ? e.tool ?? "Tool call" : U(e.event);
+    return e.event === "tool_call" ? e.tool ?? "Tool call" : N(e.event);
   }
   _recordTone(e) {
     return e.decision === "allow" ? "allow" : e.decision === "deny" ? "deny" : e.decision === "ask" ? "ask" : e.event.includes("rejected") || e.event.includes("revoked") || e.event.includes("failed") ? "deny" : e.event.includes("created") || e.event.includes("approved") ? "allow" : "neutral";
@@ -893,29 +945,29 @@ class Ne extends E {
   _recordIcon(e) {
     return e.decision === "deny" ? "mdi:cancel" : e.decision === "ask" ? "mdi:hand-back-right" : e.event === "tool_call" ? "mdi:wrench" : e.event.startsWith("connection_") ? "mdi:link-variant" : e.event.startsWith("approval_") ? "mdi:cellphone" : e.event.startsWith("auth_") ? "mdi:key" : "mdi:history";
   }
-  _recordDetails(e) {
-    return JSON.stringify(
-      {
-        event: e.event,
-        tool: e.tool,
-        decision: e.decision,
-        rule: e.rule,
-        outcome: e.outcome,
-        client: e.client,
-        profile: e.profile,
-        resolved_entities: e.resolved_entities,
-        args: e.args,
-        detail: e.detail,
-        duration_ms: e.duration_ms,
-        proposal_id: e.proposal_id
-      },
-      null,
-      2
-    );
+  /** Labelled, non-empty fields of a record; arguments and extra detail stay compact JSON. */
+  _recordFields(e) {
+    const t = (s) => s == null || s === "" || Array.isArray(s) && s.length === 0 || typeof s == "object" && !Array.isArray(s) && Object.keys(s).length === 0;
+    return [
+      ["Time", this._formatTime(e.ts)],
+      ["Client", e.client],
+      ["Profile", e.profile],
+      ["Tool", e.tool],
+      ["Decision", e.decision ? te[e.decision] ?? e.decision : null],
+      ["Rule", e.rule ? re(e.rule) : null],
+      ["Outcome", e.outcome ? N(e.outcome) : null],
+      ["Entities", e.resolved_entities.map((s) => this._entityName(s)).join(", ")],
+      ["Arguments", t(e.args) ? null : JSON.stringify(e.args)],
+      ["Detail", t(e.detail) ? null : JSON.stringify(e.detail)],
+      ["Approver", e.approver],
+      ["Proposal", e.proposal_id],
+      ["Duration", e.duration_ms !== null && e.duration_ms !== void 0 ? `${e.duration_ms} ms` : null],
+      ["Record ID", e.id]
+    ].filter(([, s]) => !t(s)).map(([s, a]) => [s, String(a)]);
   }
   _renderTab(e, t) {
     const i = this._tab === e;
-    return l`
+    return n`
       <button
         id="tab-${e}"
         class="tab ${i ? "active" : ""}"
@@ -930,7 +982,7 @@ class Ne extends E {
     `;
   }
   _renderEmpty(e, t, i) {
-    return l`
+    return n`
       <div class="empty">
         <ha-icon icon=${e}></ha-icon>
         <div class="empty-title">${t}</div>
@@ -940,7 +992,7 @@ class Ne extends E {
   }
   _renderRequestRow(e) {
     const t = this._busy === `approve:${e.id}`, i = this._busy === `reject:${e.id}`, s = !!this._busy;
-    return l`
+    return n`
       <div class="row">
         <div class="icon-tile ask">
           <ha-icon icon="mdi:cellphone-link"></ha-icon>
@@ -987,13 +1039,13 @@ class Ne extends E {
       `Created ${this._formatDate(e.created_at)}`
     ];
     e.last_ip && s.push(`Last IP ${e.last_ip}`), t && s.push("No approval prompts");
-    const o = this._profiles.map((a) => ({
-      value: a.name,
-      label: a.name,
-      secondary: a.ask_tier ? "Approvals enabled" : "No approval prompts",
-      disabled: t && a.ask_tier
+    const a = this._profiles.map((o) => ({
+      value: o.name,
+      label: o.name,
+      secondary: o.ask_tier ? "Approvals enabled" : "No approval prompts",
+      disabled: t && o.ask_tier
     }));
-    return l`
+    return n`
       <div class="row">
         <div class="icon-tile ${t ? "neutral" : "allow"}">
           <ha-icon icon=${t ? "mdi:robot" : "mdi:account-key"}></ha-icon>
@@ -1009,11 +1061,11 @@ class Ne extends E {
           <ha-select
             class="profile-select"
             label="Profile"
-            .options=${o}
+            .options=${a}
             .value=${e.profile}
-            .disabled=${i || o.length === 0}
-            @selected=${(a) => {
-      this._changeProfile(e, a);
+            .disabled=${i || a.length === 0}
+            @selected=${(o) => {
+      this._changeProfile(e, o);
     }}
           ></ha-select>
           <ha-button
@@ -1028,11 +1080,55 @@ class Ne extends E {
       </div>
     `;
   }
+  _renderCopyLine(e, t, i) {
+    return n`
+      <div class="copy-line">
+        <div class="copy-label">${t}</div>
+        <div class="token-box">
+          <code>${i}</code>
+          <ha-button appearance="outlined" size="s" @click=${() => {
+      this._copyText(e, i);
+    }}>
+            ${this._copiedConnect === e ? "Copied" : "Copy"}
+          </ha-button>
+        </div>
+      </div>
+    `;
+  }
+  _renderConnect() {
+    const e = this._status;
+    if (!e) return l;
+    const t = e.connector_url;
+    return n`
+      <ha-card>
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Connect a client</h2>
+            <p class="card-subtitle">New clients need approval on an approver phone before they can connect.</p>
+          </div>
+        </div>
+        <div class="card-body padded connect">
+          ${t ? n`
+                ${this._renderCopyLine("url", "Connector URL", t)}
+                <p class="hint">
+                  <strong>Claude</strong> (web, desktop, mobile): Settings → Connectors → Add custom connector, paste the
+                  URL, then Connect.
+                </p>
+                ${this._renderCopyLine("code", "Claude Code", `claude mcp add --transport http mcpguard ${t}`)}
+              ` : n`<ha-alert alert-type="warning">
+                MCP Guard has no HTTPS external URL, so Claude cannot connect. Set up Nabu Casa remote access or an
+                external URL, then reconfigure MCP Guard.
+              </ha-alert>`}
+        </div>
+      </ha-card>
+    `;
+  }
   _renderConnections() {
     const e = this._noAskProfiles();
-    return l`
+    return n`
       <div class="stack">
-        ${this._requests.length ? l`
+        ${this._renderConnect()}
+        ${this._requests.length ? n`
               <ha-card>
                 <div class="card-head">
                   <div>
@@ -1042,7 +1138,7 @@ class Ne extends E {
                 </div>
                 <div class="card-body">${this._requests.map((t) => this._renderRequestRow(t))}</div>
               </ha-card>
-            ` : c}
+            ` : l}
         <ha-card>
           <div class="card-head">
             <div>
@@ -1064,7 +1160,7 @@ class Ne extends E {
             ${this._connections.length === 0 ? this._renderEmpty(
       "mdi:link-variant",
       "No connections yet",
-      "Connect Claude from the setup instructions, or create a static token for an unattended agent."
+      "Connect Claude with the connector URL above, or create a static token for an unattended agent."
     ) : this._connections.map((t) => this._renderConnectionRow(t))}
           </div>
         </ha-card>
@@ -1072,8 +1168,8 @@ class Ne extends E {
     `;
   }
   _renderActivityRecord(e) {
-    const t = this._recordTone(e), i = e.decision ?? U(e.event), s = [this._formatTime(e.ts)];
-    return e.client && s.push(e.client), e.outcome && e.outcome !== "ok" && e.outcome !== e.event && s.push(e.outcome.replaceAll("_", " ")), e.rule && s.push(e.rule), e.duration_ms !== null && e.duration_ms !== void 0 && s.push(`${e.duration_ms} ms`), e.resolved_entities.length && s.push(`${e.resolved_entities.length} ${e.resolved_entities.length === 1 ? "entity" : "entities"}`), l`
+    const t = this._recordTone(e), i = e.decision ? te[e.decision] ?? N(e.decision) : "", s = [this._formatTime(e.ts)];
+    return e.client && s.push(e.client), e.outcome && e.outcome !== "ok" && e.outcome !== e.event && e.outcome !== "denied" && s.push(e.outcome.replaceAll("_", " ")), e.rule && s.push(re(e.rule)), e.duration_ms !== null && e.duration_ms !== void 0 && s.push(`${e.duration_ms} ms`), e.resolved_entities.length && s.push(`${e.resolved_entities.length} ${e.resolved_entities.length === 1 ? "entity" : "entities"}`), n`
       <div class="row activity-row">
         <div class="icon-tile ${t}">
           <ha-icon icon=${this._recordIcon(e)}></ha-icon>
@@ -1081,19 +1177,21 @@ class Ne extends E {
         <div class="row-main">
           <div class="row-title">
             <span>${this._activityTitle(e)}</span>
-            <span class="badge ${t}">${i}</span>
+            ${i ? n`<span class="badge ${t}">${i}</span>` : l}
           </div>
           <div class="row-meta">${s.join(" · ")}</div>
           <details class="record-details">
             <summary>Details</summary>
-            <pre>${this._recordDetails(e)}</pre>
+            <dl class="fields">
+              ${this._recordFields(e).map(([a, o]) => n`<dt>${a}</dt><dd>${o}</dd>`)}
+            </dl>
           </details>
         </div>
       </div>
     `;
   }
   _renderActivity() {
-    return l`
+    return n`
       <div class="stack">
         <ha-card>
           <div class="card-head">
@@ -1101,18 +1199,24 @@ class Ne extends E {
               <h2 class="card-title">Activity</h2>
               <p class="card-subtitle">Recent tool calls and access events.</p>
             </div>
-            <ha-select
-              class="filter-select"
-              label="Show"
-              .options=${[
+            <div class="head-actions">
+              <ha-select
+                class="filter-select"
+                label="Show"
+                .options=${[
       { value: "all", label: "All decisions" },
       { value: "allow", label: "Allowed" },
       { value: "deny", label: "Denied" },
       { value: "ask", label: "Asked" }
     ]}
-              .value=${this._decisionFilter}
-              @selected=${this._onDecisionFilterSelected}
-            ></ha-select>
+                .value=${this._decisionFilter}
+                @selected=${this._onDecisionFilterSelected}
+              ></ha-select>
+              <ha-button appearance="plain" ?disabled=${this._records.length === 0} @click=${this._exportActivity}>
+                <ha-icon slot="start" icon="mdi:download"></ha-icon>
+                Export
+              </ha-button>
+            </div>
           </div>
           <div class="card-body">
             ${this._records.length === 0 ? this._decisionFilter !== "all" ? this._renderEmpty("mdi:filter-variant", "No matching activity", "Try another decision filter.") : this._renderEmpty(
@@ -1127,7 +1231,7 @@ class Ne extends E {
   }
   _renderEntity(e) {
     const t = this._entityName(e);
-    return l`
+    return n`
       <div class="entity" title=${e}>
         <ha-icon icon=${this._domainIcon(e)}></ha-icon>
         <div class="entity-text">
@@ -1139,16 +1243,16 @@ class Ne extends E {
   }
   _renderTierGroups(e, t) {
     const i = ["allow", "ask"].filter((s) => (e[s]?.length ?? 0) > 0);
-    return i.length === 0 ? l`<div class="empty small">${t}</div>` : l`
+    return i.length === 0 ? n`<div class="empty small">${t}</div>` : n`
       ${i.map((s) => {
-      const o = [...e[s] ?? []].sort();
-      return l`
+      const a = [...e[s] ?? []].sort();
+      return n`
           <section class="tier-group">
             <div class="section-label">
               <span class="badge ${s}">${s === "allow" ? "Allowed" : "Needs approval"}</span>
-              <span class="count">${o.length}</span>
+              <span class="count">${a.length}</span>
             </div>
-            <div class="entity-grid">${o.map((a) => this._renderEntity(a))}</div>
+            <div class="entity-grid">${a.map((o) => this._renderEntity(o))}</div>
           </section>
         `;
     })}
@@ -1160,7 +1264,7 @@ class Ne extends E {
       label: s.name,
       secondary: s.ask_tier ? "Approvals enabled" : "No approval prompts"
     }));
-    return l`
+    return n`
       <div class="stack">
         <ha-card>
           <div class="card-head">
@@ -1170,7 +1274,7 @@ class Ne extends E {
             </div>
           </div>
           <div class="card-body padded">
-            ${this._profiles.length === 0 ? this._renderEmpty("mdi:shield-off-outline", "No profiles available", "Fix the integration policy to preview permissions.") : l`
+            ${this._profiles.length === 0 ? this._renderEmpty("mdi:shield-off-outline", "No profiles available", "Fix the integration policy to preview permissions.") : n`
                   <ha-select
                     label="Profile"
                     .options=${i}
@@ -1178,15 +1282,15 @@ class Ne extends E {
                     .disabled=${this._loading}
                     @selected=${this._onPreviewProfileSelected}
                   ></ha-select>
-                  ${e ? l`
+                  ${e ? n`
                         <p class="hint">
                           ${e.ask_tier ? "Actions marked Ask wait for your approval." : "This profile has no ask tier, so actions that would ask are denied."}
                         </p>
-                      ` : c}
+                      ` : l}
                 `}
           </div>
         </ha-card>
-        ${t ? l`
+        ${t ? n`
               <ha-card>
                 <div class="card-head">
                   <div>
@@ -1205,7 +1309,7 @@ class Ne extends E {
                 </div>
                 <div class="card-body">${this._renderTierGroups(t.control, "No controllable entities.")}</div>
               </ha-card>
-              ${t.scripts.length ? l`
+              ${t.scripts.length ? n`
                     <ha-card>
                       <div class="card-head">
                         <div>
@@ -1215,7 +1319,7 @@ class Ne extends E {
                       </div>
                       <div class="card-body">
                         ${t.scripts.map(
-      (s) => l`
+      (s) => n`
                             <div class="row">
                               <div class="icon-tile neutral">
                                 <ha-icon icon="mdi:script-text"></ha-icon>
@@ -1223,7 +1327,7 @@ class Ne extends E {
                               <div class="row-main">
                                 <div class="row-title">
                                   <span>${this._entityName(s.entity_id)}</span>
-                                  <span class="badge ${s.tier}">${U(s.tier)}</span>
+                                  <span class="badge ${s.tier}">${N(s.tier)}</span>
                                 </div>
                                 <div class="row-meta">${s.entity_id}</div>
                               </div>
@@ -1232,7 +1336,7 @@ class Ne extends E {
     )}
                       </div>
                     </ha-card>
-                  ` : c}
+                  ` : l}
               <div class="security-note">
                 <ha-icon icon="mdi:lock-outline"></ha-icon>
                 <span>
@@ -1240,21 +1344,21 @@ class Ne extends E {
                   profile.
                 </span>
               </div>
-            ` : c}
+            ` : l}
       </div>
     `;
   }
   _renderRevokeDialog() {
     const e = this._revokeTarget;
-    if (!e) return c;
+    if (!e) return l;
     const t = this._busy === "revoke";
-    return l`
+    return n`
       <ha-dialog open header-title="Revoke connection?" ?prevent-scrim-close=${t} @closed=${this._closeRevoke}>
         <div class="dialog-body">
           <p class="dialog-text">
             Revoke access for <strong>${e.client_name}</strong>? Its tokens stop working immediately.
           </p>
-          ${this._revokeError ? l`<ha-alert alert-type="error">${this._revokeError}</ha-alert>` : c}
+          ${this._revokeError ? n`<ha-alert alert-type="error">${this._revokeError}</ha-alert>` : l}
         </div>
         <div slot="footer" class="dialog-actions">
           <ha-button appearance="plain" ?disabled=${t} @click=${this._closeRevoke}>Cancel</ha-button>
@@ -1274,13 +1378,13 @@ class Ne extends E {
     `;
   }
   _renderCreateDialog() {
-    if (!this._createOpen) return c;
+    if (!this._createOpen) return l;
     const e = this._noAskProfiles().map((i) => ({
       value: i.name,
       label: i.name,
       secondary: "No approval prompts"
     })), t = !!this._createdToken;
-    return l`
+    return n`
       <ha-dialog
         open
         header-title=${t ? "Static token created" : "Create static token"}
@@ -1288,7 +1392,7 @@ class Ne extends E {
         @closed=${this._closeCreate}
       >
         <div class="dialog-body">
-          ${t ? l`
+          ${t ? n`
                 <ha-alert alert-type="warning" title="Copy this token now">
                   It won't be shown again. Store it somewhere safe.
                 </ha-alert>
@@ -1300,7 +1404,7 @@ class Ne extends E {
                     ${this._copied ? "Copied" : "Copy"}
                   </ha-button>
                 </div>
-              ` : l`
+              ` : n`
                 <div class="field">
                   <label class="field-label" for="mcpguard-static-name">Name</label>
                   <input
@@ -1335,10 +1439,10 @@ class Ne extends E {
                   ></ha-select>
                 </div>
               `}
-          ${this._createError ? l`<ha-alert alert-type="error">${this._createError}</ha-alert>` : c}
+          ${this._createError ? n`<ha-alert alert-type="error">${this._createError}</ha-alert>` : l}
         </div>
         <div slot="footer" class="dialog-actions">
-          ${t ? l`<ha-button appearance="filled" variant="brand" @click=${this._closeCreate}>Done</ha-button>` : l`
+          ${t ? n`<ha-button appearance="filled" variant="brand" @click=${this._closeCreate}>Done</ha-button>` : n`
                 <ha-button appearance="plain" ?disabled=${this._creating} @click=${this._closeCreate}>Cancel</ha-button>
                 <ha-button
                   appearance="filled"
@@ -1357,28 +1461,72 @@ class Ne extends E {
     `;
   }
   _renderContent() {
-    return this._loading ? l`
+    return this._loading ? n`
         <div class="loading">
           <ha-spinner></ha-spinner>
           <span>Loading…</span>
         </div>
       ` : this._tab === "connections" ? this._renderConnections() : this._tab === "activity" ? this._renderActivity() : this._renderPermissions();
   }
+  _renderStatus() {
+    const e = this._status;
+    if (!e) return l;
+    const t = this._enabled(), i = e.issues.length;
+    return n`
+      ${t === !1 ? n`<ha-alert alert-type="warning" class="page-alert" title="MCP Guard is off">
+            Every agent call is denied until you turn it back on.
+            <ha-button
+              slot="action"
+              class="alert-action"
+              appearance="filled"
+              variant="brand"
+              ?loading=${this._toggling}
+              ?disabled=${this._toggling || !e.kill_switch}
+              @click=${() => {
+      this._setEnabled(!0);
+    }}
+              >Turn on</ha-button
+            >
+          </ha-alert>` : l}
+      ${e.policy_valid ? l : n`<ha-alert alert-type="error" class="page-alert" title="Policy is invalid">
+            MCP Guard denies every agent call until the policy is fixed. See Repairs for the error.
+          </ha-alert>`}
+      ${i ? n`<ha-alert alert-type="warning" class="page-alert">
+            ${i === 1 ? "1 MCP Guard issue needs" : `${i} MCP Guard issues need`} attention.
+            <a slot="action" class="alert-link" href="/config/repairs">Open Repairs</a>
+          </ha-alert>` : l}
+      ${t === !0 ? n`<div class="status-strip">
+            <span class="status-dot"></span>
+            <span>Agent access is on</span>
+            <ha-button
+              appearance="plain"
+              variant="danger"
+              size="s"
+              ?loading=${this._toggling}
+              ?disabled=${this._toggling || !e.kill_switch}
+              @click=${() => {
+      this._setEnabled(!1);
+    }}
+              >Turn off</ha-button
+            >
+          </div>` : l}
+    `;
+  }
   _renderTabPanel() {
     const e = this._tab;
-    return l`
+    return n`
       <div id="${e}-panel" class="tab-panel" role="tabpanel" aria-labelledby="tab-${e}">
         ${this._renderContent()}
       </div>
     `;
   }
   render() {
-    return l`
+    return n`
       <div class="page">
         <div class="page-header">
           <div class="heading">
             <div class="title-row">
-              <ha-icon icon="mdi:shield-key"></ha-icon>
+              ${this.narrow ? n`<ha-menu-button .hass=${this.hass} .narrow=${this.narrow}></ha-menu-button>` : n`<ha-icon icon="mdi:shield-key"></ha-icon>`}
               <h1>MCP Guard</h1>
             </div>
             <p class="subtitle">AI access, approvals and activity for Home Assistant</p>
@@ -1389,6 +1537,7 @@ class Ne extends E {
             <ha-icon icon="mdi:refresh"></ha-icon>
           </ha-icon-button>
         </div>
+        ${this._renderStatus()}
         <nav
           class="tabs"
           role="tablist"
@@ -1399,7 +1548,7 @@ class Ne extends E {
           ${this._renderTab("connections", "Connections")} ${this._renderTab("activity", "Activity")}
           ${this._renderTab("permissions", "Permissions")}
         </nav>
-        ${this._actionError ? l`<ha-alert
+        ${this._actionError ? n`<ha-alert
               alert-type="error"
               class="page-alert"
               dismissable
@@ -1407,8 +1556,8 @@ class Ne extends E {
       this._actionError = "";
     }}
               >${this._actionError}</ha-alert
-            >` : c}
-        ${this._loadError ? l`<ha-alert
+            >` : l}
+        ${this._loadError ? n`<ha-alert
               alert-type="error"
               class="page-alert"
               dismissable
@@ -1416,13 +1565,13 @@ class Ne extends E {
       this._loadError = "";
     }}
               >${this._loadError}</ha-alert
-            >` : c}
+            >` : l}
         ${this._renderTabPanel()} ${this._renderRevokeDialog()} ${this._renderCreateDialog()}
       </div>
     `;
   }
   static {
-    this.styles = ce`
+    this.styles = pe`
     :host {
       display: block;
       color: var(--primary-text-color);
@@ -1456,6 +1605,11 @@ class Ne extends E {
     .title-row ha-icon {
       color: var(--primary-color);
       --mdc-icon-size: 28px;
+    }
+    .title-row ha-menu-button {
+      /* HA hides the sidebar on narrow screens; panels must offer their own toggle. */
+      margin: -8px 0 -8px -8px;
+      color: var(--primary-text-color);
     }
     h1 {
       margin: 0;
@@ -1710,18 +1864,75 @@ class Ne extends E {
       font-size: 12px;
       width: fit-content;
     }
-    .record-details pre {
-      background: var(--secondary-background-color, rgba(127, 127, 127, 0.1));
-      border-radius: 6px;
-      font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
-      font-size: 11.5px;
+    .fields {
+      display: grid;
+      font-size: 12.5px;
+      gap: 4px 12px;
+      grid-template-columns: max-content minmax(0, 1fr);
       line-height: 1.45;
       margin: 6px 0 0;
-      max-height: 240px;
-      overflow: auto;
-      padding: 10px;
-      white-space: pre-wrap;
-      word-break: break-word;
+    }
+    .fields dt {
+      color: var(--secondary-text-color);
+    }
+    .fields dd {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    .head-actions {
+      align-items: center;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .connect {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .connect .hint {
+      margin: 0;
+    }
+    .copy-line {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .copy-label {
+      color: var(--secondary-text-color);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .status-strip {
+      align-items: center;
+      color: var(--secondary-text-color);
+      display: flex;
+      font-size: 13px;
+      gap: 8px;
+      margin: -4px 0 8px;
+    }
+    .status-dot {
+      background: var(--success-color, #43a047);
+      border-radius: 50%;
+      height: 8px;
+      width: 8px;
+    }
+    .alert-action {
+      /* ha-alert's action column is narrow; keep "Turn on" on one line. */
+      flex-shrink: 0;
+      min-width: max-content;
+      white-space: nowrap;
+    }
+    .activity-row {
+      align-items: flex-start;
+    }
+    .activity-row .icon-tile {
+      margin-top: 2px;
+    }
+    .alert-link {
+      color: var(--primary-color);
+      font-weight: 500;
+      white-space: nowrap;
     }
     .hint {
       color: var(--secondary-text-color);
@@ -1894,4 +2105,4 @@ class Ne extends E {
   `;
   }
 }
-customElements.get("mcpguard-panel") || customElements.define("mcpguard-panel", Ne);
+customElements.get("mcpguard-panel") || customElements.define("mcpguard-panel", Me);

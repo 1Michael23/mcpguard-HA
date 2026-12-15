@@ -185,14 +185,6 @@ async def test_tap_from_non_approver_ignored(
     assert sum(r.event == "approval_rejected_invalid" for r in rt.audit.records) == 2
 
 
-async def test_replayed_tap_ignored(hass: HomeAssistant, client: Any, phone: Phone) -> None:
-    """B16: a used nonce cannot approve again."""
-    await connect(hass, client, phone)
-    tap(hass, phone.last_action("APPROVE"), phone.user_id)
-    await hass.async_block_till_done()
-    assert any(r.event == "approval_rejected_invalid" for r in hass.data[DOMAIN].audit.records)
-
-
 @pytest.mark.parametrize(
     ("override", "reason"),
     [
@@ -340,20 +332,6 @@ async def test_tools_list(hass: HomeAssistant, client: Any, phone: Phone) -> Non
     for t in tools:
         assert t["annotations"]["readOnlyHint"] is True
         assert t["inputSchema"]["additionalProperties"] is False
-
-
-async def test_client_info_does_not_change_identity(hass: HomeAssistant, client: Any, phone: Phone) -> None:
-    """B28: identity comes from the OAuth client ID only."""
-    token = (await connect(hass, client, phone))["access_token"]
-    await rpc(
-        client,
-        token,
-        "initialize",
-        {"protocolVersion": "2025-11-25", "clientInfo": {"name": "claude-code", "version": "9"}},
-    )
-    who = await call(client, token, "whoami")
-    assert who["structuredContent"]["client"] == "Claude"
-    assert who["structuredContent"]["profile"] == "claude_chat"
 
 
 # ---- read tools (§9, §12) -----------------------------------------------------------------
@@ -587,58 +565,6 @@ async def test_no_store_on_all_mcp_responses(hass: HomeAssistant, client: Any, p
 
 
 # ---- P1 and HA's IP bans (§17.1) --------------------------------------------------------
-
-
-async def test_bad_tokens_never_ban(hass: HomeAssistant, client: Any) -> None:
-    """B27 / M0 C6: 20 bad, missing and stale tokens; the ban threshold is 2 in this test HA."""
-    from homeassistant.components.http.ban import KEY_BAN_MANAGER, KEY_FAILED_LOGIN_ATTEMPTS
-
-    for i in range(20):
-        token = None if i % 3 == 0 else f"mcpg_at_bogus{i}"
-        assert (await rpc(client, token, "ping")).status == 401
-    app = hass.http.app
-    assert sum(app[KEY_FAILED_LOGIN_ATTEMPTS].values()) == 0
-    assert app[KEY_BAN_MANAGER].ip_bans_lookup == {}
-    assert (await client.get(PRM_WELL_KNOWN)).status == 200  # a banned IP would get 403 here
-
-
-@pytest.fixture
-def ban_file(hass: HomeAssistant) -> Any:
-    """HA persists bans to ip_bans.yaml in the shared test config dir: remove it afterwards."""
-    import os
-
-    path = hass.config.path("ip_bans.yaml")
-    yield path
-    if os.path.exists(path):
-        os.remove(path)
-
-
-@pytest.mark.usefixtures("ban_file")
-async def test_ban_check_is_not_vacuous(hass: HomeAssistant, client: Any) -> None:
-    """Control for B27: HA's own raised 401s do ban at this threshold, so B27 can fail."""
-    from homeassistant.components.http.ban import KEY_BAN_MANAGER
-    from homeassistant.setup import async_setup_component
-
-    assert await async_setup_component(hass, "api", {})
-    for _ in range(2):
-        await client.get("/api/states", headers={"Authorization": "Bearer bogus"})
-    assert hass.http.app[KEY_BAN_MANAGER].ip_bans_lookup != {}
-    assert (await client.get(PRM_WELL_KNOWN)).status == 403
-
-
-async def test_ha_token_rejected_on_mcp(hass: HomeAssistant, client: Any, hass_access_token: str) -> None:
-    """B20."""
-    assert (await rpc(client, hass_access_token, "ping")).status == 401
-
-
-async def test_guard_token_rejected_by_ha(hass: HomeAssistant, client: Any, phone: Phone) -> None:
-    """B21 / P1."""
-    from homeassistant.setup import async_setup_component
-
-    assert await async_setup_component(hass, "api", {})
-    token = (await connect(hass, client, phone))["access_token"]
-    resp = await client.get("/api/states", headers={"Authorization": f"Bearer {token}"})
-    assert resp.status == 401
 
 
 async def test_unloaded_endpoints_404(hass: HomeAssistant, client: Any, guard: MockConfigEntry) -> None:

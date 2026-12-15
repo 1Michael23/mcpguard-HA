@@ -9,6 +9,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.components import frontend
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
 
 from custom_components.mcpguard import panel
 from custom_components.mcpguard.const import (
@@ -18,9 +19,10 @@ from custom_components.mcpguard.const import (
     CLAUDE_CHAT_CIMD,
     CLAUDE_CODE_CIMD,
     DOMAIN,
+    MCP_PATH,
 )
 
-from ..conftest import challenge, started
+from ..conftest import BASE, challenge, started
 
 
 async def _ws_command(ws: Any, payload: dict[str, Any]) -> dict[str, Any]:
@@ -109,6 +111,7 @@ async def test_panel_commands_require_admin(
 ) -> None:
     ws = await _non_admin_ws(hass, hass_ws_client, hass_read_only_user)
     commands: list[dict[str, Any]] = [
+        {"type": f"{DOMAIN}/status"},
         {"type": f"{DOMAIN}/profiles/list"},
         {"type": f"{DOMAIN}/connections/list"},
         {"type": f"{DOMAIN}/connections/revoke", "connection_id": "c_missing"},
@@ -124,6 +127,37 @@ async def test_panel_commands_require_admin(
         result = await _ws_command(ws, payload)
         assert result["success"] is False, payload
         assert result["error"]["code"] == "unauthorized", payload
+
+
+async def test_status_reports_url_kill_switch_and_repairs(
+    hass: HomeAssistant, guard: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    ws = await hass_ws_client(hass)
+    for issue_id in list(ir.async_get(hass).issues):  # start from a clean slate
+        ir.async_delete_issue(hass, *issue_id)
+    status = (await _ws_command(ws, {"type": f"{DOMAIN}/status"}))["result"]
+    assert status == {
+        "connector_url": BASE + MCP_PATH,
+        "kill_switch": "switch.mcpguard_enabled",
+        "enabled": True,
+        "policy_valid": True,
+        "issues": [],
+    }
+
+    # The panel follows a renamed kill switch, reports it off, and lists open repairs.
+    er.async_get(hass).async_update_entity("switch.mcpguard_enabled", new_entity_id="switch.ai_access")
+    await hass.async_block_till_done()
+    await hass.services.async_call("switch", "turn_off", {"entity_id": "switch.ai_access"}, blocking=True)
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        "no_approvers",
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="no_approvers",
+    )
+    status = (await _ws_command(ws, {"type": f"{DOMAIN}/status"}))["result"]
+    assert (status["kill_switch"], status["enabled"], status["issues"]) == ("switch.ai_access", False, ["no_approvers"])
 
 
 async def test_profiles_list_and_invalid_policy(
