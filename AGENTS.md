@@ -11,11 +11,15 @@ Streamable HTTP endpoint, an audit log, and a kill switch.
 
 ## Sources of truth
 
-- `mcpguard-ha-plan.md` — the specification (Draft v2, 15 Dec 2026; target HA
-  2026.12.2+). It defines architecture, invariants, milestones and acceptance
-  criteria. Some details are aspirational or stale; see "Current state and gotchas".
-- `STATUS.md` — current progress, next steps and carried-over M0 checks. Read it
-  before starting work and update it when milestone state changes.
+- `mcpguard-ha-plan.md` — the specification (Draft v2.1, 15 Dec 2026; target HA
+  2026.12.2+). It defines architecture, invariants, milestones (§21) and acceptance
+  criteria. Some details are aspirational; see "Current state and gotchas".
+- `STATUS.md` — the single home for progress, the prioritised roadmap, the UX
+  backlog (U1…) and decisions needed. Read it before starting work; update it when
+  milestone state changes or you find or fix a backlog item. Do not start new
+  planning files: add to `STATUS.md` (live state) or the plan (specification).
+- `README.md` (user-facing overview) and `CHANGELOG.md` (keep `[Unreleased]`
+  current when behaviour changes).
 - `spike/README.md` — M0 spike assumptions and real-instance results. The spike is
   a throwaway reference; do not build M1+ features into `spike/`.
 
@@ -46,8 +50,10 @@ nix develop -c mypy --strict custom_components/mcpguard
 nix develop -c pytest tests -q
 ```
 
-The dev shell runs Home Assistant **2026.12.1**; `hacs.json` and the plan target
-**2026.12.2+**. Keep that mismatch in mind when testing APIs.
+The dev shell runs Home Assistant **2026.12.2**, matching `hacs.json` and the plan's
+minimum. `flake.lock` pins a nixpkgs master revision because nixos-unstable still had
+2026.12.1 on 15 Dec 2026; the input URL is still `nixos-unstable`. Hypothesis is in
+the dev shell; its `.hypothesis/` database is gitignored.
 
 `ha-spike` / `spike-smoke` in `flake.nix` are for the M0 spike only. They own the
 same OAuth/MCP URLs as the integration (`spike/README.md` §4.3); remove the spike
@@ -57,6 +63,10 @@ before running a real-instance test of `mcpguard`.
 
 - `custom_components/mcpguard/__init__.py` — entry setup, system user, view and
   broker wiring, housekeeping, startup repairs.
+- `facts.py` — per-entity facts (labels, area, platform, device) for policy and tools.
+- `entity.py` — shared "MCP Guard" service `DeviceInfo`. The switch and sensors
+  preset `entity_id` so IDs stay `switch.mcpguard_enabled` etc.; do not switch back
+  to `suggested_object_id`, which HA prefixes with the device name.
 - `const.py`, `runtime.py`, `store.py` — constants, runtime state/rate limiters,
   hashed OAuth token/connection persistence (`mcpguard.connections`).
 - `http/oauth.py` — PRM/ASM metadata, authorize page/script/status, token and
@@ -79,8 +89,13 @@ before running a real-instance test of `mcpguard`.
   Vite to `custom_components/mcpguard/panel/mcpguard-panel.js`. It uses native
   Home Assistant components/theme CSS variables and loads no external network
   resources.
-- `tests/` — unit and integration tests. `spike/` is excluded from the main test
-  and lint commands.
+- `tests/` — `unit/`, `integration/` and `bypass/`. `tests/bypass/test_bypass.py`
+  is the black-box §20.3 suite: add a `test_bNN_*` (written before the feature) and
+  remove the case from `PENDING`; `test_every_case_is_tracked` enforces that every
+  plan case has one or the other. `spike/` is excluded from the main test and lint
+  commands.
+- `websocket.py` `mcpguard/status` feeds the panel's status strip (connector URL,
+  kill switch looked up by unique ID, open repairs).
 
 ## Conventions
 
@@ -131,10 +146,22 @@ before running a real-instance test of `mcpguard`.
 
 ## Current state and gotchas
 
-- `STATUS.md` is authoritative for milestone progress. At last update: M0 done;
-  M1 backend and panel v1 done (234 tests passing; strict mypy clean), real-instance
-  acceptance test outstanding. Next up: real-instance test, open storage decision,
-  hypothesis/property tests, README/SECURITY/CHANGELOG/LICENSE, then M2 and M3.
+- `STATUS.md` is authoritative for milestone progress. At last update (15 Dec
+  2026): M0 done; M1 code complete, real-instance acceptance test outstanding (with
+  C8/Android checks in the same session). Roadmap reprioritised: M2 is now a small
+  read-only preview release; bypass cases land with the feature they attack (M3–M5).
+- Size budget (plan G6/R7): the integration is already over 5,000 raw lines of
+  Python. Prefer simplifying over adding; see `STATUS.md` "Decisions needed".
+- Successful tool calls must finish their audit record with a `decision`; the panel
+  filter and sensors rely on it.
+- Free-text tool arguments use `resolve.reject_templates`; entity IDs must be ASCII
+  before lower-casing (B9, §11.2). Apply both to every new tool argument.
+- The panel renders `ha-menu-button` when `narrow`; keep it, as HA hides the
+  sidebar on phones.
+- A local end-to-end run (scratch HA with `demo:` and a fake Companion phone whose
+  push URL is a local capture server, then the real config flow over REST, and
+  screenshots via headless Chromium CDP) worked well for UX checks. `ha-spike` is
+  not needed for it.
 - Connection requests and the CIMD cache are currently **in memory**, not in
   `.storage` as plan §16 describes; they are lost on restart. This is a known open
   decision: persist them or update the plan.

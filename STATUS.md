@@ -2,48 +2,129 @@
 
 Last updated 2026-12-15. Branch `m1-connect-and-read` (no remote yet).
 
+This file is the single place for **progress, the prioritised roadmap and the backlog**.
+The specification is `mcpguard-ha-plan.md`; milestone definitions live in its §21.
+
 ## Where we are
 
-- **M0 spike: done.** Results in `spike/README.md` §5, folded into the plan (`mcpguard-ha-plan.md`, Draft v2).
-- **M1 Connect and read: backend and panel v1 done, real-instance test outstanding.**
-  - OAuth 2.1 + PKCE, CIMD only, two-word phone consent; tokens persisted as hashes, refresh rotation, reuse revokes the connection; OAuth and refresh-family rate limits; exact resource matching; machine-readable OAuth errors.
-  - MCP endpoint (hand-written JSON-RPC); `server/discover` → `-32601`; unknown/unavailable tools → JSON-RPC `-32602`; `Cache-Control: no-store` on every response.
-  - Read tools: `whoami`, `list_entities`, `get_state`, `get_history`, `list_areas`; `get_state` enforces the 20-ID limit after comma-splitting normalisation.
-  - Policy engine (labels, tiers, invariants, deep profile inheritance, strict HH:MM quiet hours), read filter, audit log with pre-action flush and safe denial if the store write fails, kill switch.
-  - Config flow (URL, approver phones, live test prompt, preset, preview); options flow.
-  - Admin WebSocket commands including `mcpguard/profiles/list` and `mcpguard/subscribe`; static tokens restricted to no-ask-tier profiles; static connections cannot be moved to ask-tier profiles.
-  - Panel v1 (Connections, Activity, Permissions): Lit + TypeScript + Vite bundle served by the integration, registered as an admin `panel_custom` sidebar panel, native Home Assistant components/theme tokens, live updates via `mcpguard/subscribe`; static token creation, connection requests, profile changes, revoke confirmation, audit filter, and per-profile policy preview.
-  - Repairs: `policy_invalid`, `builtin_mcp_enabled`, `metadata_fallback`, `no_approvers`, `no_external_url`, `unsupported_ha`; PRM route ownership is checked (not just the path).
-  - Entities: kill switch plus `sensor.mcpguard_pending`, `sensor.mcpguard_last_decision`, `sensor.mcpguard_calls_today`.
-  - Diagnostics with secret/entity redaction.
-  - Review hardening: strict loopback/PKCE/CIMD input checks, malformed-form and unexpected JSON-RPC error handling, hardened broker nonce/receipt/terminal-state handling, live-subscription reload cleanup, ETag caching and executor asset reads, config-flow validation/state preservation, and store/audit corruption resilience.
-  - 234 tests passing; ruff, `ruff format`, `mypy custom_components`, and `mypy --strict custom_components/mcpguard` clean; frontend `tsc --noEmit` and Vite build clean.
-  - Bypass cases covered: B1–B3, B9, B14, B16, B17, B20–B29.
+| Milestone | State |
+|---|---|
+| M0 Spike | ✅ Done. Results in `spike/README.md` §5, folded into the plan |
+| M1 Connect and read | 🟢 Real-instance reads accepted for claude.ai and Claude Code (2026-12-15); restart-survival and Claude desktop checks left for the next milestone burst |
+| M2 Preview release | 🟡 In progress (everything that doesn't need a real instance) |
+| M3 Allow-tier control | ⬜ |
+| M4 Ask tier | ⬜ |
+| M5 Scripts and safety | ⬜ |
+| M6 Optional | ⬜ |
 
-Run checks:
+### M1: what exists
+
+- OAuth 2.1 + PKCE S256, CIMD only, two-word phone consent. Tokens are persisted as hashes with refresh rotation, and refresh reuse revokes the connection. OAuth and refresh-family rate limits, exact resource matching, machine-readable OAuth errors.
+- MCP endpoint (hand-written JSON-RPC). `server/discover` → `-32601`; unknown or unavailable tools → `-32602`; `Cache-Control: no-store` everywhere.
+- Read tools: `whoami`, `list_entities`, `get_state`, `get_history`, `list_areas`.
+- Policy engine (labels, tiers, invariants, deep profile inheritance, quiet hours), read filter, audit log with pre-action flush and denial if the write fails, kill switch.
+- Config flow (URL, approver phones, live test prompt, preset, preview) and options flow.
+- Admin WebSocket API. Static tokens are limited to profiles without an ask tier.
+- Panel v1 (Connections, Activity, Permissions): Lit + Vite bundle, native HA components and theme, live updates.
+- Six repairs, kill switch plus three sensors on one "MCP Guard" service device, redacted diagnostics.
+- Bypass cases covered: B1–B3, B9, B14, B16, B17, B20–B25, B27–B29 (black-box, `tests/bypass/`).
+- 253 tests on HA 2026.12.2; ruff, ruff format, mypy and `mypy --strict` clean; panel `tsc` and Vite build clean.
+
+### Review 2026-12-15 (local end-to-end run)
+
+The integration was booted in a throwaway HA 2026.12.1 with the `demo` integration, and with a fake Companion phone whose push URL was a local capture server. The **real config flow ran end to end**, including the test-prompt round trip, the `lights_climate` preset and the label preview (24 read / 14 control / 2 ask). A static token then exercised every read tool and a bad-token 401. The panel was screenshotted in light, dark and phone widths with no console errors. `unsupported_ha` fired correctly on 2026.12.1.
+
+Fixed in this review:
+
+- Successful read calls were audited with `decision: null`, so the Activity "Allowed" filter could never match anything and every read showed a grey "Tool Call" badge. Reads are now recorded as `allow`.
+- Entities had `has_entity_name` but no device, so the kill switch was named just "Enabled". They now share an "MCP Guard" service device ("MCP Guard Enabled"), and the entity IDs stay pinned to `switch.mcpguard_enabled` and friends.
+- At phone width the panel had no sidebar toggle. The Companion app (where "Details" on an approval lands) could not leave the panel except with Back. The panel now renders `ha-menu-button` when narrow.
+
+Open findings feed the backlog below (U1–U9).
+
+## Roadmap (reprioritised 2026-12-15)
+
+Rationale for the new order:
+
+1. **Acceptance before features.** Nothing past M1 matters until claude.ai really connects through Nabu Casa and survives a restart.
+2. **De-risk M4 early.** The non-approver tap (C8) and the Android checks (Q9) gate the ask tier. Run them in the same hands-on session as the M1 acceptance test, not months later.
+3. **The old "M2 bypass suite" can't stand alone.** Most remaining cases (B4–B8, B10–B13, B18, B19, B26) test features that don't exist until M3–M5. Each case now lands *with* its feature, written first. M2 becomes a small read-only preview release: hygiene, docs, the bypass harness, and the UX fixes that matter now.
+4. **Watch the size budget (G6) before M3.** See "Decisions needed".
+
+### M1 acceptance on the real instance (2026-12-15)
+
+**Policy: the real instance is the owner's production home.** Live testing happens only as a short burst after a major milestone, and only when the owner asks. All routine verification uses a scratch HA (dev shell, `demo:` integration, a fake Companion phone with a local push capture, and headless-Chromium screenshots).
+
+Install: HA 2026.12.2 with Nabu Casa, spike confirmed removed, pre-install backup taken, config check passed. Setup ran end to end with the phone test prompt.
+
+| Check | Result |
+|---|---|
+| Setup flow (G4) | ✅ Completed; labels created; MCP Guard entities on the service device, labelled `AI never`; `builtin_mcp_enabled` repair raised as intended (the built-in MCP Server is set up there) |
+| Public surface through Nabu Casa | ✅ PRM/ASM correct with `no-store`; MCP without a token → JSON 401 with `WWW-Authenticate`; bogus tokens → 401, no IP ban (B27 live) |
+| claude.ai connect + reads (G1) | ✅ Two-word phone consent (20 s); 16 read calls, all audited `allow` |
+| Claude Code connect + reads via Nabu Casa | ✅ Own connection (`claude_code`); loopback redirect fine; 5 read calls |
+| Restart HA mid-chat | ⏸ Not run; next milestone burst |
+| Claude desktop (Q11) | ⏸ Not run; next milestone burst |
+| Non-approver tap (C8/Q10) | ⏸ Owner chose to defer; **still gates M4** |
+| Android (Q9) | ➖ No Android device on the instance |
+
+Live findings:
+
+- **L1 (High, before M3):** the "Lights and climate" preset labelled **133 switches `AI ask`**. Most are device *settings* (`entity_category` config/diagnostic: camera enables, overtemp protection, dish stow/sleep schedules) next to real outlets, including a server-rack outlet. The preview list (about 300 rows) can't realistically be reviewed. The preset must skip config/diagnostic and hidden entities, and the preview needs grouping or summarising.
+- **L2 (Low):** the approver step offers watches (watchOS Companion entries) as "approver phones". They have no notify service, so the broker only logs a warning. Filter to devices with a notify service.
+### Next: M2 preview release (read-only, small)
+
+Done:
+
+- `README.md`, `CHANGELOG.md`.
+- HA 2026.12.2 dev shell, `hypothesis` added.
+- `tests/bypass/`: one black-box `test_bNN_*` per case, attacking only through HTTP. `test_every_case_is_tracked` parses §20.3 and fails if a case has neither a test nor an entry in `PENDING` (case → milestone). Dedicated B-case tests moved there from `test_connect_and_read.py`. **It found one gap:** template syntax was accepted in `list_entities`' `query`/`area` (now rejected).
+- Property tests for `resolve.normalise_entity_ids` (§20.1). **They found one gap:** `light.\u212aitchen` (KELVIN SIGN) lower-cased onto `light.kitchen`. Not a policy bypass (policy saw the real ID), but it violated §11.2; non-ASCII input is now rejected before lower-casing.
+- UX U1, U2 and most of U3 (see the table). Verified on a scratch HA 2026.12.2 by screenshots and a click test of the kill-switch controls.
+
+Remaining:
+
+- `LICENSE` (MIT; confirm the copyright holder) and `SECURITY.md` (needs a contact address).
+- U3 remainder: client, tool and entity filters on Activity.
+- U5 and U8 (small); U4's "what is hidden and why" plus label links.
+- Decisions 1–3 below.
+
+### Later
+
+- **M3 Allow-tier control:** `control`, target expansion (Q7), freezing, idempotency, control rate limits, and system-user service calls. Write B4–B8, B10, B13 and B19 first. Turn the Permissions "Control" section on for real (U4).
+- **M4 Ask tier:** proposals, Pending tab (`/mcpguard/proposal/<id>`), quiet hours, batching, lifecycle notifications, B18, fatigue budget (R4).
+- **M5 Scripts and safety:** `run_script`, I7, B11, B12 and B26, options flow scripts allowlist, client mapping, policy import/export, external alert guidance. (Repairs and diagnostics already shipped in M1.)
+- **M6 Optional:** unchanged (plan §21).
+
+## Backlog: UX and UI findings (2026-12-15)
+
+| # | Finding | Priority | Milestone |
+|---|---|---|---|
+| U1 ✅ | The connector URL and the Claude/Claude Code instructions appear only once, on the config flow's final screen. The panel's empty state says "Connect Claude from the setup instructions", which can't be reopened. Add a "Connect a client" card (URL, copy button, both instructions) to Connections. **Done** | High | M2 |
+| U2 ✅ | The panel never shows that the kill switch is off. Add a status banner ("MCP Guard is off: every agent call is denied") with a toggle, and surface active repairs. **Done** (`mcpguard/status`, follows a renamed switch) | High | M2 |
+| U3 🟡 | Activity: Details is a raw JSON dump including nulls. The deny reason (`rule`) isn't put in words. Title and badge duplicate for events ("Connection created / Connection Created"). Only the decision filter exists; §6.3 also wants client, tool and entity filters plus JSON export. **Done:** labelled details, rule text, badges only for decisions, export. **Left:** client, tool and entity filters | Medium | M2 |
+| U4 | Permissions is one flat card grid. It won't scale to hundreds of entities and has no search or grouping by domain/area. It shows "Control access / Needs approval" although no control tool exists until M3. It doesn't say what is hidden and why. §6.3's links to HA's Entities page filtered by label are missing | Medium | M2 (labels/hiding), M3 (control) |
+| U5 | Profile names appear raw (`claude_chat`, `log_agent`); show friendly names | Low | M2 |
+| U6 | The integration page shows "icon not available". Check HA 2026.12's support for brand images in custom integrations, otherwise submit to `home-assistant/brands` at release | Low | M2/M6 |
+| U7 | The server instructions and `TEXT["pending"]` tell agents to call `get_proposal`, which no profile exposes in M1. Generate the instructions from the tools actually available | Low | M3 |
+| U8 | The static-token dialog mixes a hand-styled `<input>` (outlined) with a filled `ha-select`. Use HA's text field for consistency | Low | M2 |
+| U9 | The Activity list is capped at 100 records with no paging or "load more" | Low | M4 |
+| L1 | Preset labels config/diagnostic switches as `AI ask` (133 on the real instance) and the preview is too long to review (see M1 acceptance) | High | M2 |
+| L2 | Approver step lists watches without a notify service | Low | M2 |
+
+## Decisions needed
+
+1. **Size budget (G6: < 5,000 lines of Python excluding tests and panel).** At read-only M1 the integration is already **5,191 raw lines** (4,350 excluding blanks and comments). The largest modules are `http/oauth.py` (672), `mcp/tools.py` (489) and `approvals/broker.py` (458). M3–M5 will add control, expansion, proposals and scripts. Options: (a) restate G6 as about 6,500 lines of code (non-blank, non-comment) with a per-milestone check; (b) keep 5,000 and do a simplification pass before M3; (c) drop G6. Recommendation: **(a) plus a light simplification pass at M2**, measured by one command added to the checks.
+2. **Connection requests and the CIMD cache stay in memory** (plan §16 says `.storage`). Requests expire after 10 minutes and a restart only means the user starts Connect again. The CIMD cache refetches cheaply. Recommendation: **keep them in memory and update §16**. Persisting adds state to migrate and secure for little gain.
+3. **Release channel for M2:** tag `0.1.0` as a read-only preview in a public HACS custom repository, or wait for M3?
+
+## Carried from M0, still untested
+
+- Android: approval round trip, `authenticationRequired`, delivery receipts (Q9). No Android device on the real instance.
+- Tap from a phone owned by a non-approver HA user (C8 / Q10): must pass before M4. Deferred by the owner on 2026-12-15 (unit-tested only).
+
+## Run checks
 
 `nix develop -c sh -c 'ruff check custom_components tests && ruff format --check custom_components tests && mypy custom_components && mypy --strict custom_components/mcpguard && pytest tests -q'`
 
 `nix develop -c sh -c 'cd frontend && npm run check && npm run build'`
-
-## Next
-
-1. **Real-instance test (M1 acceptance):**
-   - Remove the spike first: it owns the same URLs (`spike/README.md` §4.3).
-   - Install `custom_components/mcpguard`, run setup.
-   - Connect from claude.ai and from Claude Code through Nabu Casa; read entities.
-   - Restart HA mid-chat: claude.ai must carry on without reconnecting.
-   - Check Claude desktop (Q11).
-2. **Open decisions:**
-   - Connection requests and the CIMD cache are kept in memory, not in `.storage` as §16 says. Either persist them or update the plan.
-   - Dev shell currently runs HA 2026.12.1 while `hacs.json`/plan target 2026.12.2+; real-instance M1 test will run on 2026.12.2+.
-3. **Smaller gaps:**
-   - Add `hypothesis` to the dev shell; write the property-based normalisation tests (§20.1).
-   - README, SECURITY.md, CHANGELOG.md, LICENSE.
-   - Options flow profile mapping/scripts allowlist/clients/import-export (§14.2) remain for M3+; proposal approval UI for M4.
-4. **Then:** M2 bypass suite (remaining cases), M3 `control` with target expansion and idempotency.
-
-## Carried from M0, still untested
-
-- Android: approval round trip, `authenticationRequired`, delivery receipts (Q9).
-- Tap from a phone owned by a non-approver HA user (C8 / Q10): must pass before M4.

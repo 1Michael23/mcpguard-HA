@@ -7,7 +7,7 @@
 | Project | `mcpguard-ha` |
 | Integration domain | `mcpguard` |
 | Display name | MCP Guard |
-| Document status | Draft v2 — plan + full specification, updated with M0 spike results (`spike/README.md` §5) |
+| Document status | Draft v2.1 — plan + full specification, updated with M0 spike results (`spike/README.md` §5); roadmap reprioritised 15 Dec 2026 (§21). Live progress and backlog: `STATUS.md` |
 | Date | 15 December 2026 |
 | Target HA versions | 2026.12.2 and later (see §17.4) |
 
@@ -191,14 +191,15 @@ flowchart LR
 |---|---|---|
 | HTTP views | `http/` | MCP endpoint, OAuth metadata and endpoints, authorize page |
 | MCP protocol | `mcp/` | JSON-RPC parsing, version negotiation, tool dispatch, error mapping |
-| Tools | `tools/` | Tool schemas and handlers (§9) |
+| Tools | `mcp/tools.py` | Tool schemas and handlers (§9) |
 | Policy engine | `policy/` | Profiles, labels, tiers, invariants, evaluation (§10) |
 | Target resolver | `resolve.py` | Normalisation, expansion, domain filtering, freezing (§11) |
+| Facts | `facts.py` | Per-entity facts (labels, area, platform, device) the policy engine and tools evaluate |
 | Read filter | `readfilter.py` | Attribute allowlists, sanitisation (§12) |
 | Approval broker | `approvals/` | Proposals, notifications, event verification, lifecycle (§13) |
 | Audit | `audit.py` | Records, retention, JSON log lines (§15) |
 | Store | `store.py` | Persistence via HA `Store` (§16) |
-| HA surface | `config_flow.py`, `websocket.py`, `switch.py`, `sensor.py`, `repairs.py`, `diagnostics.py`, `panel/` | Setup, panel, entities, repairs, diagnostics (§14) |
+| HA surface | `config_flow.py`, `websocket.py`, `entity.py`, `switch.py`, `sensor.py`, `diagnostics.py`, `panel/`; repairs are raised from `__init__.py` | Setup, panel, entities, repairs, diagnostics (§14) |
 
 ### 5.3 Request pipeline
 
@@ -790,9 +791,9 @@ Turn any target into an explicit, frozen list of entity IDs, check policy on tha
 
 ### 11.2 Normalisation
 
-1. Reject strings containing `{{`, `{%`, `{#` (templates).
+1. Reject strings containing `{{`, `{%`, `{#` (templates), in entity IDs and in every free-text tool argument.
 2. Reject `all` or `none` anywhere.
-3. Split comma-separated strings; strip whitespace; lower-case; reject duplicates after normalisation.
+3. Reject non-ASCII input; split comma-separated strings; strip whitespace; lower-case; reject duplicates after normalisation.
 4. Validate entity ID format; unknown IDs are dropped and counted (`not_visible`).
 
 ### 11.3 Expansion
@@ -1048,12 +1049,13 @@ Approvers; quiet hours; expiry; entities per call; rate limits; profile mapping 
 | `sensor.mcpguard_last_decision` | sensor | Last decision; attributes: proposal ID, client, decision, time |
 | `sensor.mcpguard_calls_today` | sensor | Tool calls today; attributes by decision |
 
-All are labelled `AI never` automatically.
+All are labelled `AI never` automatically. They belong to one "MCP Guard" service device (so names read "MCP Guard Enabled"); entity IDs are fixed as listed.
 
 ### 14.4 WebSocket commands (all `require_admin`)
 
 | Type | Payload | Returns |
 |---|---|---|
+| `mcpguard/status` | `{}` | `{connector_url, kill_switch (current entity ID), enabled, policy_valid, issues}` for the panel header |
 | `mcpguard/profiles/list` | `{}` | `{profiles: [{name, ask_tier, tools}], clients: [{client_id, name, profile}]}` |
 | `mcpguard/connections/list` | `{}` | active connections (no tokens) |
 | `mcpguard/connections/revoke` | `{connection_id}` | `{}` |
@@ -1071,7 +1073,7 @@ All are labelled `AI never` automatically.
 
 - Registered with `panel_custom`, `require_admin: true`, sidebar title "MCP Guard", icon `mdi:shield-key`; the static bundle is served at `/api/mcpguard/panel/mcpguard-panel.js`.
 - Built as a single Lit/TypeScript web component bundled to `custom_components/mcpguard/panel/mcpguard-panel.js`; no external network requests. Uses native Home Assistant components (`ha-card`, `ha-button`, `ha-alert`, `ha-dialog`, `ha-select`, `ha-spinner`, `ha-icon`) and theme CSS variables so it matches the active HA theme.
-- Routes: `/mcpguard`, `/mcpguard/proposal/<id>`, `/mcpguard/connections`, `/mcpguard/activity`, `/mcpguard/permissions`. Panel v1 covers Connections (pending connection requests, active connections, profile changes, revoke, static tokens), Activity (audit log with decision filter) and Permissions (profile read/control preview); proposal views arrive with M4.
+- Routes: `/mcpguard`, `/mcpguard/proposal/<id>`, `/mcpguard/connections`, `/mcpguard/activity`, `/mcpguard/permissions`. Every view shows a status strip: agent access on with a one-tap **Turn off**, or a warning with **Turn on** when the kill switch is off, plus invalid-policy and open-repairs alerts. Panel v1 covers Connections (a "Connect a client" card with the connector URL and Claude Code command, pending connection requests, active connections, profile changes, revoke, static tokens), Activity (audit log with decision filter, labelled record details and JSON export) and Permissions (profile read/control preview); proposal views arrive with M4.
 
 ### 14.6 Events fired
 
@@ -1244,6 +1246,7 @@ mcpguard-ha/
 │   │   ├── engine.py
 │   │   ├── presets.py
 │   │   └── schema.py          # probatio / JSON Schema for options
+│   ├── facts.py               # per-entity facts for policy and tools
 │   ├── resolve.py
 │   ├── readfilter.py
 │   ├── approvals/
@@ -1252,6 +1255,7 @@ mcpguard-ha/
 │   ├── audit.py
 │   ├── store.py
 │   ├── websocket.py
+│   ├── entity.py              # shared service device info
 │   ├── switch.py
 │   ├── sensor.py
 │   ├── diagnostics.py
@@ -1268,8 +1272,8 @@ mcpguard-ha/
 ├── tests/
 │   ├── unit/
 │   ├── integration/           # pytest-homeassistant-custom-component
-│   ├── bypass/                # §20.3
-│   └── e2e/                   # manual checklists + scripted OAuth
+│   ├── bypass/                # §20.3, black-box; tracks pending cases per milestone
+│   └── e2e/                   # manual checklists + scripted OAuth (to create)
 ├── hacs.json
 ├── README.md
 ├── SECURITY.md
@@ -1322,7 +1326,7 @@ mcpguard-ha/
 ### 20.1 Unit
 
 - Policy evaluation: every tier combination, inheritance, invariants I1–I8.
-- Normalisation (property-based): random casing, whitespace, commas, unicode look-alikes.
+- Normalisation (property-based, `hypothesis`): random casing, whitespace, commas, unicode look-alikes. Entity IDs must be ASCII *before* lower-casing (KELVIN SIGN lower-cases to `k`).
 - Read filter: every domain's allowlist; always-dropped attributes; name sanitisation.
 - Token lifecycle: issue, refresh rotation, reuse detection, revocation, expiry, survival across a store reload.
 - Redirect URI matching: loopback any-port, wrong host, wrong path, `https` loopback; `resource` mismatch.
@@ -1399,12 +1403,14 @@ Sizes are relative (S ≈ a few evenings, M ≈ a couple of weekends, L ≈ seve
 | Milestone | Size | Scope | Acceptance criteria |
 |---|---|---|---|
 | **M0 Spike** ✅ | S | Prove assumptions | **Done 2026-12-15** (`spike/README.md` §5). All criteria passed on HA 2026.12.2 with Nabu Casa and an iPhone. Carried forward: Android approval and receipts, non-approver tap (C8), Claude desktop, Claude Code through Nabu Casa |
-| **M1 Connect and read** | L | Config flow (approvers, test prompt, presets, labels, URL); OAuth with phone consent, persisted tokens, PRM fallback; MCP endpoint; read tools; read filter; audit; panel v1 (Connections, Activity, Permissions) | E2E steps 1–4 for reads from claude.ai and Claude Code via Nabu Casa; P1, P5, P6 tests pass; B27 passes |
-| **M2 Bypass suite** | M | §20.3 automated against a test HA | All B1–B26 implemented; those relevant to M1 pass |
-| **M3 Allow-tier control** | M | `control`, resolution, freezing, idempotency, rate limits, kill switch | P2 tests; all bypass cases pass |
-| **M4 Ask tier** | L | Proposals, notifications, lifecycle, verification, panel Pending tab, quiet hours, batch | P3, P4 tests; §20.4 passes on iOS and Android, including the non-approver tap (C8) |
-| **M5 Scripts and safety** | M | `run_script`, I7, repairs, diagnostics, external alert guidance | Full E2E checklist passes |
+| **M1 Connect and read** 🟢 | L | Config flow (approvers, test prompt, presets, labels, URL); OAuth with phone consent, persisted tokens, PRM fallback; MCP endpoint; read tools; read filter; audit; panel v1 (Connections, Activity, Permissions); repairs, sensors, diagnostics | E2E steps 1–4 for reads from claude.ai and Claude Code via Nabu Casa; P1, P5, P6 tests pass; B27 passes. **Accepted 2026-12-15 on the real instance for reads from claude.ai and Claude Code** (`STATUS.md`). Restart survival (E2E step 4) and Claude desktop (Q11) are left for the next milestone test burst; C8 (Q10) deferred, still gating M4 |
+| **M2 Preview release** | S | README, LICENSE, SECURITY, CHANGELOG; `tests/bypass/` harness holding the existing B-cases; property-based normalisation tests; panel UX fixes for connecting clients, kill-switch status and activity (`STATUS.md` U1–U3); decisions on G6 and §16 | Read-only `0.1.0` installable from a custom repository; bypass cases relevant to M1 pass from `tests/bypass/` |
+| **M3 Allow-tier control** | M | `control`, resolution and expansion (Q7), freezing, idempotency, control rate limits, system-user service calls | P2 tests; B4–B8, B10, B13 and B19 written first and passing |
+| **M4 Ask tier** | L | Proposals, notifications, lifecycle, verification, panel Pending tab, quiet hours, batch | P3, P4 tests; B18; §20.4 passes on iOS and Android, including the non-approver tap (C8) |
+| **M5 Scripts and safety** | M | `run_script`, I7, options flow scripts allowlist, client mapping and policy import/export, external alert guidance | B11, B12 and B26 pass; the full bypass suite and E2E checklist pass |
 | **M6 Optional** | M | 2026-07-28 support (`server/discover`), in-chat elicitation, MCP Apps for the approval view (evaluate), static tokens UI polish, `get_logs`/log profile, Marketplace submission | Elicitation shown in claude.ai for confirm tier |
+
+**Reprioritisation (15 Dec 2026).** The original M2 was a standalone bypass suite. Most of its remaining cases exercise control, proposals and scripts, so it could not pass before M3–M5. Each bypass case now lands with the feature it attacks, written before that feature, and M2 became a small read-only preview release. Device checks that gate M4 (C8, Q9) moved forward into the M1 acceptance session. Repairs and diagnostics, once M5 scope, shipped in M1.
 
 ---
 
@@ -1418,10 +1424,10 @@ Sizes are relative (S ≈ a few evenings, M ≈ a couple of weekends, L ≈ seve
 | Q4 | Does `authenticationRequired` cover Apple Watch taps? If not, document it and offer "require phone" (no watch) as an option. | M4 |
 | Q5 | Which `mcp` library version does HA core ship, and is a hand-written JSON-RPC handler simpler? Elicitation in Claude needs 2026-07-28. | **Resolved (M0):** core ships none; `mcp` 2.3.0 comes with `mcp_server` only. Hand-written handler |
 | Q6 | Is the real client IP available through Nabu Casa for per-IP limits? | **Resolved (M0):** yes, but hosted Claude traffic rotates across Anthropic addresses, so limits are per token or client (§17.2) |
-| Q7 | Does HA's target extraction expand light, switch and fan helper groups with `expand_group`, or is the recursive fallback always needed? | M1 |
+| Q7 | Does HA's target extraction expand light, switch and fan helper groups with `expand_group`, or is the recursive fallback always needed? | M3 (target expansion) |
 | Q8 | Can related-entities search see through scripts that call other scripts, for I7? | M5 |
-| Q9 | Does Android send `mobile_app_notification_received`, honour `authenticationRequired`, and replace and clear by tag? | M4 |
-| Q10 | Is a tap from a device owned by a non-approver HA user rejected (C8)? | M4 |
+| Q9 | Does Android send `mobile_app_notification_received`, honour `authenticationRequired`, and replace and clear by tag? | Before M4; needs an Android device (none on the real instance) |
+| Q10 | Is a tap from a device owned by a non-approver HA user rejected (C8)? | Deferred by the owner 2026-12-15; must pass before M4 |
 | Q11 | Does Claude desktop behave like claude.ai web (same client ID and callback)? | M1 |
 | R1 | HA ships monthly; internal helpers can change. Mitigation: pin a supported range, run the bypass suite on every HA beta. | ongoing |
 | R2 | In-process means a bug in MCP Guard is a bug in HA. Mitigation: small codebase, strict typing, no extra dependencies. | ongoing |
@@ -1429,6 +1435,7 @@ Sizes are relative (S ≈ a few evenings, M ≈ a couple of weekends, L ≈ seve
 | R4 | Approval fatigue erodes the ask tier. Mitigation: presets with few asks, fatigue budget, daily prompt alert. | M4 |
 | R5 | Claude client behaviour (timeouts, auth flows) changes. Mitigation: E2E checklist per release. | ongoing |
 | R6 | Claude relies on behaviour we only observed: the `server/discover` probe and fallback, `clientInfo` that varies within one client ID, port-less loopback URIs in Claude Code's metadata. Mitigation: identify by client ID only, tolerate unknown methods and headers, keep the spike's observation recorder as a debug option. | ongoing |
+| R7 | Size budget (G6). Read-only M1 is already about 5,200 raw lines of Python. Mitigation: restate the budget as lines of code with a per-milestone check, and simplify before M3 (`STATUS.md` "Decisions needed"). | M2 |
 
 ---
 
