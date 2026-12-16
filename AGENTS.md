@@ -28,26 +28,30 @@ the code so they agree. Do not silently leave a new deviation undocumented.
 
 ## Common commands
 
-Run all checks from the repo root with the Nix dev shell:
+Run all checks from the repo root with the Nix dev shell. The repository uses SHA-256
+object IDs, which Nix's libgit2 cannot read yet, so `nix develop` fails with "unknown
+object format 'sha256'". Use `nix-shell`: `shell.nix` evaluates the same `flake.nix` with
+the inputs pinned in `flake.lock`, fetched as hash-checked tarballs. Do not use
+`nix develop path:.`; it copies ignored files (spike tokens) into the world-readable store.
 
 ```sh
-nix develop -c sh -c 'ruff check custom_components tests && ruff format --check custom_components tests && mypy custom_components && mypy --strict custom_components/mcpguard && pytest tests -q'
+nix-shell --run 'ruff check custom_components tests && ruff format --check custom_components tests && mypy custom_components && mypy --strict custom_components/mcpguard && pytest tests -q'
 ```
 
 Panel checks and rebuild (commit the rebuilt `custom_components/mcpguard/panel/mcpguard-panel.js`):
 
 ```sh
-nix develop -c sh -c 'cd frontend && npm run check && npm run build'
+nix-shell --run 'cd frontend && npm run check && npm run build'
 ```
 
 Useful variants:
 
 ```sh
-nix develop -c ruff check custom_components tests
-nix develop -c ruff format --check custom_components tests
-nix develop -c mypy custom_components
-nix develop -c mypy --strict custom_components/mcpguard
-nix develop -c pytest tests -q
+nix-shell --run 'ruff check custom_components tests'
+nix-shell --run 'ruff format --check custom_components tests'
+nix-shell --run 'mypy custom_components'
+nix-shell --run 'mypy --strict custom_components/mcpguard'
+nix-shell --run 'pytest tests -q'
 ```
 
 The dev shell runs Home Assistant **2026.12.2**, matching `hacs.json` and the plan's
@@ -221,6 +225,10 @@ before running a real-instance test of `mcpguard`.
   lives in this `AGENTS.md`; do not add project knowledge under `.claude/`.
 
 ## Git and attribution rules
+
+The GitHub repository (`1Michael23/mcpguard-HA`) uses SHA-256 object IDs (GitHub
+preview), and every commit is GPG-signed. Pushes there do not start GitHub Actions yet;
+run the `Validate` workflow with `gh workflow run Validate` before a release.
 
 Never add `Co-Authored-By`, "Generated with Claude Code", `Claude-Session`, or any
 other AI attribution to commit messages or pull request descriptions.

@@ -125,7 +125,7 @@ Remaining:
 | U3 ✅ | Activity: Details is a raw JSON dump including nulls. The deny reason (`rule`) isn't put in words. Title and badge duplicate for events ("Connection created / Connection Created"). Only the decision filter exists; §6.3 also wants client, tool and entity filters plus JSON export. **Done:** labelled details, rule text, badges only for decisions, export. Client, tool and entity filters also done | Medium | M2 |
 | U4 ✅ | Permissions is one flat card grid. It won't scale to hundreds of entities and has no search or grouping by domain/area. It shows "Control access / Needs approval" although no control tool exists until M3. It doesn't say what is hidden and why. §6.3's links to HA's Entities page filtered by label are missing **Done (M2):** search, domain groups, hidden-by-reason card, label links, control-section caveat. Control section now describes real behaviour (M3). Superseded by the Profiles/Entities/Config overhaul, which shows per-entity read and control status and reasons | Medium | M2 (labels/hiding), M3 (control) |
 | U5 ✅ | Profile names appear raw (`claude_chat`, `log_agent`); show friendly names | Low | M2 |
-| U6 | The integration page shows "icon not available". Check HA 2026.12's support for brand images in custom integrations, otherwise submit to `home-assistant/brands` at release | Low | M2/M6 |
+| U6 | The integration page shows "icon not available". **Brand images added (2026-12-16)** at `custom_components/mcpguard/brand/` (shield with hub, from Material Design Icons); confirm the integration page and HACS brands check pick them up | Low | M2/M6 |
 | U7 | The server instructions and `TEXT["pending"]` tell agents to call `get_proposal`, which no profile exposes in M1. Generate the instructions from the tools actually available | Low | M3 |
 | U8 ✅ | The static-token dialog mixes a hand-styled `<input>` (outlined) with a filled `ha-select`. Use HA's text field for consistency | Low | M2 |
 | U9 | The Activity list is capped at 100 records with no paging or "load more" | Low | M4 |
@@ -152,6 +152,6 @@ Remaining:
 
 ## Run checks
 
-`nix develop -c sh -c 'ruff check custom_components tests && ruff format --check custom_components tests && mypy custom_components && mypy --strict custom_components/mcpguard && pytest tests -q'`
+`nix-shell --run 'ruff check custom_components tests && ruff format --check custom_components tests && mypy custom_components && mypy --strict custom_components/mcpguard && pytest tests -q'`
 
-`nix develop -c sh -c 'cd frontend && npm run check && npm run build'`
+`nix-shell --run 'cd frontend && npm run check && npm run build'`

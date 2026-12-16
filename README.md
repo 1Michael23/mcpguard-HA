@@ -36,6 +36,11 @@ and those things are never exposed.
 - [ ] Phone approval of `AI ask` actions (refused for now)
 - [ ] `run_script` tool for allowlisted scripts
 
+## Credits
+
+The icon combines `shield` and `hub` from [Material Design Icons](https://pictogrammers.com/library/mdi/)
+by Pictogrammers, used under the Apache License 2.0.
+
 ## AI disclosure
 
 This project is 100% slop: I wrote 100% of this README and 0% of the code. It is slop defending

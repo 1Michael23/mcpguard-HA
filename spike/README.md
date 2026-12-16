@@ -73,7 +73,7 @@ Secrets: tokens, nonces and cookies are stored as SHA-256 only, and appear in ob
 ### 4.1 Local (no phone, no Nabu Casa), about 15 minutes
 
 ```sh
-nix develop                      # or: nix run .#ha-spike
+nix-shell                        # SHA-256 repo: nix develop cannot read it yet
 ha-spike                         # HA on :8123 with spike/dev-config
 # finish onboarding in the browser, create a long-lived token
 BASE=http://127.0.0.1:8123 HA_TOKEN=… spike/scripts/probe.sh
