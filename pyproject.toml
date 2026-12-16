@@ -3,7 +3,7 @@ name = "mcpguard-ha"
 version = "0.1.0"
 description = "A permission and approval gateway between AI agents and Home Assistant"
 requires-python = ">=3.13"
-license = "MIT"
+license = "Apache-2.0"
 
 [tool.ruff]
 line-length = 120

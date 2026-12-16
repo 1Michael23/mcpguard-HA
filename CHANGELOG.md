@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased] — 0.1.0 (M1 Connect and read)
 
+### Added (publishing)
+
+- Apache-2.0 licence.
+- GitHub Actions validation with hassfest and the HACS check.
+
 ### Changed (panel cleanup)
 
 - Header: the mode is a compact Quiet / Locked / Open switch beside an On/Off toggle for agent

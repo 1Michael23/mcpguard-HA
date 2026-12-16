@@ -88,7 +88,7 @@ Done:
 
 Remaining:
 
-- `LICENSE` (MIT; confirm the copyright holder) and `SECURITY.md` (needs a contact address).
+- `SECURITY.md` (needs a contact address). `LICENSE` is done: Apache-2.0, chosen 2026-12-16.
 - Short live check of L1 on the real instance at the next milestone burst (ask first): re-run the preset preview and confirm the ask count is sensible.
 - Decisions 1–3 below.
 

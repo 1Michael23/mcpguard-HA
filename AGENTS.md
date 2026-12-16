@@ -168,7 +168,7 @@ before running a real-instance test of `mcpguard`.
 
 - `STATUS.md` is authoritative for milestone progress. At last update (15 Dec
   2026): M0 done; M1 accepted for reads on the real instance; M2 code complete
-  (LICENSE, SECURITY and decisions wait on the owner); M3 code complete, real-instance
+  (SECURITY and decisions wait on the owner; LICENSE is Apache-2.0); M3 code complete, real-instance
   check outstanding. Bypass cases land with the feature they attack (M3–M5).
 - `control` evaluates policy *before* checking domains and values, so a denied
   entity never leaks its attributes through an error. A named entity that is

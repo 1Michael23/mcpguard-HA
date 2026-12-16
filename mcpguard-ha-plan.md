@@ -1344,7 +1344,7 @@ mcpguard-ha/
 ├── README.md
 ├── SECURITY.md
 ├── CHANGELOG.md
-└── LICENSE                    # MIT
+└── LICENSE                    # Apache-2.0
 ```
 
 ### 19.2 `manifest.json`
