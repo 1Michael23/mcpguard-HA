@@ -128,7 +128,7 @@ before running a real-instance test of `mcpguard`.
   `tests/conftest.py` (fake mobile-app notification capture, patched CIMD, OAuth
   connect helper, RPC/tap helpers). Lingering timers are tolerated in tests.
 - Home Assistant integration conventions apply: async everywhere possible, use
-  HA registries/helpers, keep `strings.json` and `translations/en.json` in sync,
+  HA registries/helpers, ship translations only in `translations/en.json` (the Marketplace rejects `strings.json`),
   and declare required dependencies in `manifest.json`.
 
 ## Security and protocol invariants (do not regress)

@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows
 - Apache-2.0 licence.
 - GitHub Actions validation with hassfest and the HACS check.
 - Brand icon (`brand/icon.png`, `icon@2x.png`): a shield with a hub, from Material Design Icons.
+- Manifest `categories` (`security_safety`, `ai_voice`) and a UI-only `CONFIG_SCHEMA`.
+- Translations ship only as `translations/en.json`; `strings.json` is gone, as the Marketplace requires.
 - `shell.nix` for the dev shell, because Nix cannot read the SHA-256 repository through `nix develop` yet.
 
 ### Changed (panel cleanup)

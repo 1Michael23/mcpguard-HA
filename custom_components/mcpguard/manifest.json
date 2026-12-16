@@ -1,10 +1,26 @@
 {
   "domain": "mcpguard",
   "name": "MCP Guard",
-  "after_dependencies": ["cloud", "recorder"],
-  "codeowners": ["@1Michael23"],
+  "after_dependencies": [
+    "cloud",
+    "recorder"
+  ],
+  "categories": [
+    "security_safety",
+    "ai_voice"
+  ],
+  "codeowners": [
+    "@1Michael23"
+  ],
   "config_flow": true,
-  "dependencies": ["http", "websocket_api", "mobile_app", "repairs", "frontend", "panel_custom"],
+  "dependencies": [
+    "http",
+    "websocket_api",
+    "mobile_app",
+    "repairs",
+    "frontend",
+    "panel_custom"
+  ],
   "documentation": "https://github.com/1Michael23/mcpguard-ha",
   "integration_type": "service",
   "iot_class": "local_push",

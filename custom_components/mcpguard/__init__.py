@@ -14,7 +14,12 @@ from homeassistant.config_entries import ConfigEntry
 import homeassistant.const as ha_const
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, Platform
 from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
+from homeassistant.helpers import (
+    config_validation as cv,
+    device_registry as dr,
+    entity_registry as er,
+    issue_registry as ir,
+)
 from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
@@ -46,6 +51,8 @@ from .store import TokenStore
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
+# Set up from the UI only; any `mcpguard:` key in configuration.yaml is rejected.
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 VIEWS_REGISTERED = f"{DOMAIN}_views"
 
 type McpGuardConfigEntry = ConfigEntry[Runtime]
