@@ -41,7 +41,7 @@ async def test_panel_registered_as_admin_custom_panel(hass: HomeAssistant, guard
     assert entry.component_name == "custom"
     assert entry.frontend_url_path == panel.PANEL_URL
     assert entry.sidebar_title == "MCP Guard"
-    assert entry.sidebar_icon == "mdi:shield-key"
+    assert entry.sidebar_icon == "mcpguard:logo"
     assert entry.require_admin is True
     assert entry.config["_panel_custom"] == {
         "name": "mcpguard-panel",
@@ -75,12 +75,24 @@ async def test_panel_asset_served_and_removed_on_unload(
     assert DOMAIN not in hass.data
     missing = await client.get(panel.PANEL_JS_PATH)
     assert missing.status == 404
+    assert panel.ICONS_JS_PATH not in hass.data[frontend.DATA_EXTRA_MODULE_URL].urls
+
+
+async def test_logo_icon_set_loaded_on_every_page(hass: HomeAssistant, guard: MockConfigEntry, client: Any) -> None:
+    """The sidebar and entities use "mcpguard:logo", so its icon set loads with the frontend."""
+    assert panel.ICONS_JS_PATH in hass.data[frontend.DATA_EXTRA_MODULE_URL].urls
+    resp = await client.get(panel.ICONS_JS_PATH)
+    assert resp.status == 200
+    body = await resp.text()
+    assert "customIcons" in body and "logo" in body
+    assert "http://" not in body and "https://" not in body
+    assert (await client.get(f"/api/{DOMAIN}/panel/other.js")).status == 404
 
 
 async def test_panel_asset_missing_file_returns_404(
     hass: HomeAssistant, guard: MockConfigEntry, client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    monkeypatch.setattr(panel, "PANEL_ASSET", tmp_path / "missing.js")
+    monkeypatch.setitem(panel.ASSETS, panel.PANEL_JS_PATH, "missing.js")
     resp = await client.get(panel.PANEL_JS_PATH)
     assert resp.status == 404
     assert resp.headers["Cache-Control"] == "no-cache"

@@ -25,7 +25,7 @@ async def async_setup_entry(
 class EnabledSwitch(SwitchEntity, RestoreEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "enabled"
-    _attr_icon = "mdi:shield-key"
+    _attr_icon = "mcpguard:logo"
     _attr_should_poll = False
 
     def __init__(self, entry: ConfigEntry[Runtime]) -> None:

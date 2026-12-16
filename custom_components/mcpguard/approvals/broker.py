@@ -261,6 +261,10 @@ class Broker:
                 "priority": "high",
                 "ttl": 0,
                 "channel": "MCP Guard approvals",
+                # A plain tap (not a long-press) opens this page instead of the default
+                # dashboard, so the request can still be answered there (iOS: url, Android: clickAction).
+                "url": prompt.details_uri,
+                "clickAction": prompt.details_uri,
                 "actions": [
                     approve,
                     {

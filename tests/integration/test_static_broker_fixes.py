@@ -328,6 +328,8 @@ async def test_broker_payload_shape_and_nonce_uniqueness(
     assert data["group"] == "mcpguard"
     assert data["push"] == {"interruption-level": "time-sensitive"}
     assert (data["priority"], data["ttl"], data["channel"]) == ("high", 0, "MCP Guard approvals")
+    # A plain tap opens the page where the request can still be answered.
+    assert data["url"] == data["clickAction"] == "/mcpguard/connections"
     actions = data["actions"]
     assert len(actions) == 3
     assert actions[0]["action"].startswith("MCPGUARD_CONNECT_APPROVE_")

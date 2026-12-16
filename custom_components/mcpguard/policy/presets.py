@@ -48,7 +48,7 @@ CONTROL_DOMAINS = frozenset({"light", "fan", "climate"})
 ASK_SWITCH_CLASSES = frozenset({"outlet"})
 
 
-LABEL_ICONS = {LABEL_NEVER: "mdi:shield-key", LABEL_ANYTIME: "mdi:clock-check-outline"}
+LABEL_ICONS = {LABEL_NEVER: "mdi:shield-off-outline", LABEL_ANYTIME: "mdi:clock-check-outline"}
 
 
 def ensure_label(hass: HomeAssistant, role: str) -> str:

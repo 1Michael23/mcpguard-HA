@@ -16,14 +16,16 @@ from ..http.oauth import runtime_of
 
 PANEL_URL = "mcpguard"
 PANEL_TITLE = "MCP Guard"
-PANEL_ICON = "mdi:shield-key"
+PANEL_ICON = "mcpguard:logo"
 PANEL_ELEMENT = "mcpguard-panel"
 PANEL_JS_PATH = f"/api/{DOMAIN}/panel/{PANEL_ELEMENT}.js"
-PANEL_ASSET = Path(__file__).with_name(f"{PANEL_ELEMENT}.js")
+# Registers the "mcpguard:" icon set on every page (sidebar and entity icons), not just the panel.
+ICONS_JS_PATH = f"/api/{DOMAIN}/panel/icons.js"
+ASSETS = {PANEL_JS_PATH: f"{PANEL_ELEMENT}.js", ICONS_JS_PATH: "icons.js"}
 
 
-def _read_asset() -> bytes:
-    return PANEL_ASSET.read_bytes()
+def _read_asset(name: str) -> bytes:
+    return Path(__file__).with_name(name).read_bytes()
 
 
 def _etag_matches(header: str | None, etag: str) -> bool:
@@ -33,23 +35,24 @@ def _etag_matches(header: str | None, etag: str) -> bool:
 
 
 class PanelAssetView(HomeAssistantView):
-    """Serve the prebuilt panel module without requiring an HA auth header.
+    """Serve the prebuilt panel module and icon set without requiring an HA auth header.
 
     The browser's dynamic import does not attach an Authorization header. The
-    bundle is static, contains no data or secrets, and is only registered while
-    the integration is loaded.
+    files are static, contain no data or secrets, and are only served while the
+    integration is loaded.
     """
 
-    url = PANEL_JS_PATH
+    url = f"/api/{DOMAIN}/panel/{{asset}}"
     name = f"api:{DOMAIN}:panel_asset"
     requires_auth = False
 
-    async def get(self, request: web.Request) -> web.Response:
+    async def get(self, request: web.Request, asset: str) -> web.Response:
         rt = runtime_of(request)
-        if rt is None:
+        name = ASSETS.get(request.path)
+        if rt is None or name is None:
             return web.Response(status=404, headers={"Cache-Control": "no-cache"})
         try:
-            body = await rt.hass.async_add_executor_job(_read_asset)
+            body = await rt.hass.async_add_executor_job(_read_asset, name)
         except OSError:
             return web.Response(status=404, headers={"Cache-Control": "no-cache"})
         etag = f'"{hashlib.sha256(body).hexdigest()[:16]}"'
@@ -67,6 +70,7 @@ class PanelAssetView(HomeAssistantView):
 async def async_register_panel(hass: HomeAssistant) -> None:
     # Reloads re-run setup, so remove any stale registration before adding it.
     frontend.async_remove_panel(hass, PANEL_URL, warn_if_unknown=False)
+    frontend.add_extra_js_url(hass, ICONS_JS_PATH)  # a set: reloads do not add it twice
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL,
@@ -81,3 +85,4 @@ async def async_register_panel(hass: HomeAssistant) -> None:
 @callback
 def async_remove_panel(hass: HomeAssistant) -> None:
     frontend.async_remove_panel(hass, PANEL_URL, warn_if_unknown=False)
+    frontend.remove_extra_js_url(hass, ICONS_JS_PATH)

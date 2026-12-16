@@ -3353,11 +3353,11 @@ class mt extends T {
   }
   render() {
     return n`
-      <div class="page ${this._isAccess() ? "wide" : ""}">
+      <div class="page">
         <div class="page-header">
           <div class="heading">
             <div class="title-row">
-              ${this.narrow ? n`<ha-menu-button .hass=${this.hass} .narrow=${this.narrow}></ha-menu-button>` : n`<ha-icon icon="mdi:shield-key"></ha-icon>`}
+              ${this.narrow ? n`<ha-menu-button .hass=${this.hass} .narrow=${this.narrow}></ha-menu-button>` : n`<ha-icon icon="mcpguard:logo"></ha-icon>`}
               <h1>MCP Guard</h1>
             </div>
           </div>
@@ -3414,11 +3414,9 @@ class mt extends T {
     *::after {
       box-sizing: border-box;
     }
-    .page.wide {
-      max-width: 1440px;
-    }
+    /* One width for every tab, so switching tabs never moves the header or tabs. */
     .page {
-      max-width: 960px;
+      max-width: 1200px;
       margin: 0 auto;
       padding: 20px 16px 48px;
     }
