@@ -99,7 +99,7 @@ before running a real-instance test of `mcpguard`.
   remove the case from `PENDING`; `test_every_case_is_tracked` enforces that every
   plan case has one or the other. `spike/` is excluded from the main test and lint
   commands.
-- `websocket.py` `mcpguard/status` feeds the panel's status strip (connector URL,
+- `websocket.py` `mcpguard/status` feeds the panel's header and alerts (connector URL,
   kill switch looked up by unique ID, open repairs).
   `mcpguard/audit/query` also returns `facets` (distinct clients/tools, capped) for the
   Activity filters. `websocket_policy.py` holds the access editor's commands:
@@ -196,7 +196,10 @@ before running a real-instance test of `mcpguard`.
 - A local end-to-end run (scratch HA with `demo:` and a fake Companion phone whose
   push URL is a local capture server, then the real config flow over REST, and
   screenshots via headless Chromium CDP) worked well for UX checks. `ha-spike` is
-  not needed for it.
+  not needed for it. For README screenshots, use a realistic house (template entities with
+  `unique_id`, areas, renamed demo devices, `customize:` for state-only demo entities) and neutral
+  agent names; OAuth agents need a scratch *copy* of the integration whose `fetch_cimd` and
+  `DEFAULT_CLIENTS` are patched. Never patch the real integration for this.
 - Connection requests and the CIMD cache are currently **in memory**, not in
   `.storage` as plan §16 describes; they are lost on restart. This is a known open
   decision: persist them or update the plan.
@@ -204,7 +207,10 @@ before running a real-instance test of `mcpguard`.
   one `mcpguard-access` element (`frontend/src/access.ts`) so a draft survives tab
   changes; shared helpers live in `frontend/src/shared.ts`. Cells rendered inside
   `ha-data-table` cannot use the element's classes (separate shadow root); use inline
-  styles there. M4 proposal approval views
+  styles there, and columns other than `main` need `showNarrow: true` to appear on phones. Keep the
+  panel minimal: no card subtitles, colour only for what needs attention, filters behind a
+  Filters button, and no product-specific branding (default profile keys `claude_*` display as
+  Chat/Developer via `shared.ts`). M4 proposal approval views
   are still to come. Script/proposal/log tools, options-flow profile/clients/scripts/import-export, and most M2+
   shielding are not implemented yet. Sensors, diagnostics, and all six repairs are
   in place.

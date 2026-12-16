@@ -5,6 +5,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased] — 0.1.0 (M1 Connect and read)
 
+### Changed (panel cleanup)
+
+- Header: the mode is a compact Quiet / Locked / Open switch beside an On/Off toggle for agent
+  access; the subtitle and help line are gone (mode help is a tooltip).
+- Connections: one line per connection (kind, profile, last used), one Unlock/Lock button, and
+  profile, details and Revoke behind a ⋯ toggle. The connect card shows only when there are no
+  connections or **Connect** is pressed, and gives a plain "remote MCP server" instruction.
+- Activity: one compact line per record that expands for details; only denials and lock blocks
+  are coloured; filters open from a **Filters** button and show as removable chips.
+- Entities: one Access column (Switch, Ask to switch, See only, Hidden), labels as icons, the
+  same Filters button and chips, and a plain count line. The Why column now explains visibility
+  for see-only entities instead of the missing control label.
+- Profiles: only tools that exist are listed; Delete appears only when a profile can be deleted.
+- Default profiles display as **Chat**, **Developer** and **Read only** (stored keys unchanged).
+- Explanatory card subtitles removed.
+- Activity groups records under Today, Yesterday and earlier days with minute times, names the
+  entities involved, and says who changed the mode (a person or quiet hours) and where a
+  connection was unlocked from. A profile's header lists the connections that use it.
+- Unlock and lock audit records carry the connection's name, so they filter and export by client.
+
+### Fixed (panel)
+
+- An unclosed `@media` block meant hint, dialog and token-box styles applied only on narrow
+  screens.
+
 ### Added (access modes)
 
 - `select.mcpguard_mode`: **Open**, **Locked** (default for new installs) or **Quiet**. It works

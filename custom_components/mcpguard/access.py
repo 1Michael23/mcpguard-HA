@@ -67,6 +67,12 @@ def set_mode(rt: Runtime, mode: str, *, source: str, user_id: str | None = None)
         listener()
 
 
+def _client(rt: Runtime, conn_id: str | None) -> str | None:
+    """The connection's display name, so the audit record reads on its own."""
+    conn = rt.store.connections.get(conn_id) if conn_id else None
+    return conn.client_name if conn else None
+
+
 @callback
 def unlock(rt: Runtime, conn_id: str, *, by: str | None, via: str, hours: int | None = None) -> bool:
     """Open one connection for `hours` (default from policy). Never while Quiet."""
@@ -75,7 +81,9 @@ def unlock(rt: Runtime, conn_id: str, *, by: str | None, via: str, hours: int | 
     hours = hours or rt.policy.approvals.unlock_hours
     rt.unlocked[conn_id] = time.monotonic() + hours * 3600
     rt.unlock_cooldown.pop(conn_id, None)
-    rt.audit.event("unlocked", connection_id=conn_id, approver=by, detail={"via": via, "hours": hours})
+    rt.audit.event(
+        "unlocked", connection_id=conn_id, client=_client(rt, conn_id), approver=by, detail={"via": via, "hours": hours}
+    )
     _changed(rt)
     return True
 
@@ -86,7 +94,13 @@ def lock(rt: Runtime, conn_id: str | None, *, by: str | None) -> int:
     now = time.monotonic()
     ids = list(rt.unlocked) if conn_id is None else [conn_id]
     count = sum(1 for i in ids if rt.unlocked.pop(i, 0) > now)
-    rt.audit.event("locked", connection_id=conn_id, approver=by, detail={"all": conn_id is None, "count": count})
+    rt.audit.event(
+        "locked",
+        connection_id=conn_id,
+        client=_client(rt, conn_id),
+        approver=by,
+        detail={"all": conn_id is None, "count": count},
+    )
     _changed(rt)
     return count
 

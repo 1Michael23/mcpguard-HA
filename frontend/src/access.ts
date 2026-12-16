@@ -139,6 +139,14 @@ const ROLE_TEXT: Record<string, string> = {
   ai_ask: "AI ask",
   ai_never: "AI never",
 };
+const ROLE_ICON: Record<string, string> = {
+  ai_read: "mdi:eye-outline",
+  ai_control: "mdi:gesture-tap",
+  ai_ask: "mdi:cellphone-check",
+  ai_never: "mdi:cancel",
+};
+const ACCESS_RANK: Record<string, number> = { allow: 0, ask: 1, read: 2, hidden: 3 };
+const ACCESS_TEXT: Record<string, string> = { allow: "Switch", ask: "Ask to switch", read: "See only", hidden: "Hidden" };
 const HIDDEN_TEXT: Record<string, string> = {
   unlabelled: "Not labelled",
   denied_domain: "Always denied domain",
@@ -211,6 +219,7 @@ export class McpGuardAccess extends LitElement {
     _newProfile: { state: true },
     _filters: { state: true },
     _selected: { state: true },
+    _showFilters: { state: true },
     _bulkBusy: { state: true },
   };
 
@@ -238,6 +247,7 @@ export class McpGuardAccess extends LitElement {
   declare _newProfile: { name: string; start: string } | undefined;
   declare _filters: Record<string, string>;
   declare _selected: string[];
+  declare _showFilters: boolean;
   declare _bulkBusy: boolean;
 
   private _checkTimer: number | undefined;
@@ -263,6 +273,7 @@ export class McpGuardAccess extends LitElement {
     this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "", anytime: "" };
     this._selected = [];
     this._bulkBusy = false;
+    this._showFilters = false;
   }
 
   /** Called by the panel when the integration reloads or the user refreshes. */
@@ -761,7 +772,6 @@ export class McpGuardAccess extends LitElement {
         <div class="card-head">
           <div>
             <h2 class="card-title">Profiles</h2>
-            <p class="card-subtitle">Each connection uses one profile.</p>
           </div>
           <ha-button appearance="plain" size="s" @click=${() => (this._newProfile = { name: "", start: "empty" })}>
             <ha-icon slot="start" icon="mdi:plus"></ha-icon>
@@ -805,8 +815,8 @@ export class McpGuardAccess extends LitElement {
     const effective = resolveProfile(draft, name);
     const usage = this._data?.usage[name] ?? [];
     const usedByStatic = usage.some((u) => u.kind === "static");
-    const describe = (u: ProfileUsage) =>
-      `${u.kind === "static" ? "static token" : u.kind === "client" ? "client" : "connection"} ${u.name}`;
+    // Connections only: the client defaults are setup detail, not use.
+    const connected = [...new Set(usage.filter((u) => u.kind !== "client").map((u) => u.name))];
     const inheritedBy = Object.entries(draft.profiles).filter(([, p]) => p.inherit === name).map(([n]) => n);
     const parents = Object.keys(draft.profiles).filter((n) => n !== name);
     const tools = this._data?.tools ?? [];
@@ -818,17 +828,13 @@ export class McpGuardAccess extends LitElement {
         <div class="card-head">
           <div>
             <h2 class="card-title">${profileName(name)}</h2>
-            <p class="card-subtitle">
-              <span class="mono">${name}</span>
-              ${usage.length ? html` · Used by ${usage.map(describe).join(", ")}` : html` · Not used by any connection`}
-            </p>
+            <p class="card-subtitle">${connected.length ? `Used by ${connected.join(", ")}` : "Not used by any connection"}</p>
           </div>
-          <ha-button
+          ${canDelete
+            ? html`<ha-button
             appearance="plain"
             variant="danger"
             size="s"
-            ?disabled=${!canDelete}
-            title=${canDelete ? "Delete this profile" : "Profiles in use or inherited from cannot be deleted"}
             @click=${() => {
               this._edit((d) => {
                 delete d.profiles[name];
@@ -838,7 +844,8 @@ export class McpGuardAccess extends LitElement {
           >
             <ha-icon slot="start" icon="mdi:delete-outline"></ha-icon>
             Delete
-          </ha-button>
+          </ha-button>`
+            : nothing}
         </div>
         <div class="stats">
           ${this._renderStat("Can read", "read", name, "")} ${this._renderStat("Control directly", "allow", name, "allow")}
@@ -892,15 +899,14 @@ export class McpGuardAccess extends LitElement {
               ${own.tools === undefined ? (own.inherit ? `Inherited from ${profileName(own.inherit)}.` : "Default set.") : "Custom set."}
             </span>
             <div class="tool-chips">
-              ${tools.map(
+              ${tools
+                .filter((tool) => tool.available)
+                .map(
                 (tool) => html`
                   <ha-filter-chip
                     .label=${tool.name}
                     .selected=${toolSet.has(tool.name)}
-                    .disabled=${!tool.available}
-                    title=${tool.available ? "" : "Not in this version of MCP Guard yet"}
                     @click=${() => {
-                      if (!tool.available) return;
                       const next = new Set(toolSet);
                       if (next.has(tool.name)) next.delete(tool.name);
                       else next.add(tool.name);
@@ -987,9 +993,7 @@ export class McpGuardAccess extends LitElement {
           <div>
             <h2 class="card-title">${verb === "read" ? "What agents can see" : "What agents can switch"}</h2>
             <p class="card-subtitle">
-              ${verb === "read"
-                ? "Unmatched entities stay invisible, not even counted."
-                : "Deny beats ask, ask beats allow. Locks, alarms, cameras, AI never and MCP Guard itself are always denied."}
+              ${verb === "read" ? "Anything unmatched stays hidden." : "Locks, alarms, cameras and AI never are always denied."}
             </p>
           </div>
         </div>
@@ -1035,7 +1039,6 @@ export class McpGuardAccess extends LitElement {
         <div class="card-head">
           <div>
             <h2 class="card-title">Limits and approvals</h2>
-            <p class="card-subtitle">Apply to every profile.</p>
           </div>
         </div>
         <div class="card-body padded grid">
@@ -1297,12 +1300,9 @@ export class McpGuardAccess extends LitElement {
     const colour: Record<string, string> = {
       allow: "var(--success-color, #43a047)",
       ask: "var(--warning-color, #ff9800)",
+      read: "var(--primary-text-color)",
       deny: "var(--secondary-text-color)",
     };
-    const badge = (tier: string, text?: string) =>
-      html`<span style="color:${colour[tier] ?? colour.deny};font-weight:${tier === "deny" ? 400 : 500}"
-        >${text ?? (tier === "allow" ? "Allow" : tier === "ask" ? "Ask first" : "Deny")}</span
-      >`;
     const secondary = "color:var(--secondary-text-color);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
     return {
       icon: {
@@ -1325,46 +1325,46 @@ export class McpGuardAccess extends LitElement {
       entity_id: { title: "Entity ID", hidden: true },
       area: { title: "Area", sortable: true, groupable: true, flex: 1, hidden: this.narrow },
       floor: { title: "Floor", sortable: true, groupable: true, flex: 1, hidden: true },
-      integration: { title: "Integration", sortable: true, groupable: true, flex: 1, hidden: this.narrow },
-      read: {
-        title: "See",
+      integration: { title: "Integration", sortable: true, groupable: true, flex: 1, hidden: true },
+      access_rank: {
+        title: "Access",
         sortable: true,
-        groupable: true,
-        minWidth: "84px",
-        maxWidth: "96px",
-        template: (row: EntityRow) => badge(row.read === "deny" ? "deny" : "allow", row.read === "deny" ? "Hidden" : "Yes"),
-      },
-      control: {
-        title: "Switch",
-        sortable: true,
-        groupable: true,
+        showNarrow: true,
         minWidth: "96px",
-        maxWidth: "110px",
-        template: (row: EntityRow) => badge(row.control),
+        maxWidth: "120px",
+        template: (row: EntityRow & { access: string }) =>
+          html`<span
+            style="color:${colour[row.access] ?? colour.deny};font-weight:${row.access === "allow" || row.access === "ask" ? 500 : 400}"
+            >${ACCESS_TEXT[row.access]}</span
+          >`,
       },
       why: {
         title: "Why",
         flex: 2,
         hidden: this.narrow,
         template: (row: EntityRow) =>
-          html`<span style=${secondary}>${this._ruleText(row.control !== "deny" ? row.control_rule : row.read === "deny" ? row.read_rule : row.control_rule)}</span>`,
+          html`<span style=${secondary}>${this._ruleText(row.control !== "deny" ? row.control_rule : row.read_rule)}</span>`,
       },
-      ai_text: { title: "AI labels", sortable: true, groupable: true, flex: 1, hidden: this.narrow },
-      anytime_text: {
-        title: "Anytime",
-        sortable: true,
-        groupable: true,
-        minWidth: "84px",
-        maxWidth: "96px",
+      labels: {
+        title: "Labels",
+        minWidth: "72px",
+        maxWidth: "88px",
         hidden: this.narrow,
         template: (row: EntityRow) =>
-          row.anytime
-            ? html`<ha-icon
-                title="Usable while MCP Guard is locked"
-                style="color:var(--primary-color);--mdc-icon-size:18px"
-                icon="mdi:clock-check-outline"
-              ></ha-icon>`
-            : nothing,
+          html`${row.ai.map(
+              (role) =>
+                html`<ha-icon
+                  title=${ROLE_TEXT[role] ?? role}
+                  style="color:var(--secondary-text-color);--mdc-icon-size:18px;margin-right:4px"
+                  icon=${ROLE_ICON[role] ?? "mdi:label-outline"}
+                ></ha-icon>`,
+            )}${row.anytime
+              ? html`<ha-icon
+                  title="AI anytime: usable while MCP Guard is locked"
+                  style="color:var(--primary-color);--mdc-icon-size:18px"
+                  icon="mdi:clock-check-outline"
+                ></ha-icon>`
+              : nothing}`,
       },
     };
   }
@@ -1382,6 +1382,30 @@ export class McpGuardAccess extends LitElement {
     ></ha-select>`;
   }
 
+  /** Active entity filters (other than search) as removable chips. */
+  private _renderFilterChips() {
+    const names: Record<string, Record<string, string>> = {
+      access: { read: "Visible", allow: "Switch", ask: "Ask to switch", hidden: "Hidden" },
+      ai: { ...ROLE_TEXT, none: "No AI label" },
+      anytime: { yes: "Usable while locked", no: "Only when unlocked" },
+    };
+    const choices = this._data?.choices ?? {};
+    const lists: Record<string, { value: string; label?: string }[] | undefined> = {
+      area: choices.areas,
+      floor: choices.floors,
+      integration: choices.integrations,
+    };
+    return Object.entries(this._filters)
+      .filter(([key, value]) => key !== "search" && value)
+      .map(([key, value]) => {
+        const label =
+          names[key]?.[value] ?? lists[key]?.find((c) => c.value === value)?.label ?? (key === "domain" ? humanize(value) : value);
+        return html`<button class="chip" title="Remove filter" @click=${() => (this._filters = { ...this._filters, [key]: "" })}>
+          ${label}<ha-icon icon="mdi:close"></ha-icon>
+        </button>`;
+      });
+  }
+
   private _renderEntities() {
     const data = this._entities;
     const rows = this._filteredRows();
@@ -1393,11 +1417,10 @@ export class McpGuardAccess extends LitElement {
       if (row.control === "allow") counts.allow += 1;
       if (row.control === "ask") counts.ask += 1;
     }
-    const tableData = rows.map((row) => ({
-      ...row,
-      ai_text: row.ai.map((r) => ROLE_TEXT[r] ?? r).join(", "),
-      anytime_text: row.anytime ? "Anytime" : "",
-    }));
+    const tableData = rows.map((row) => {
+      const access = row.read === "deny" ? "hidden" : row.control === "deny" ? "read" : row.control;
+      return { ...row, access, access_rank: ACCESS_RANK[access] ?? 3 };
+    });
     const filtered = Object.values(this._filters).some(Boolean);
     return html`
       <div class="stack">
@@ -1405,22 +1428,17 @@ export class McpGuardAccess extends LitElement {
           <div class="card-head">
             <div>
               <h2 class="card-title">Entities</h2>
-              <p class="card-subtitle">
-                What ${profileName(this._profile)} can see and switch, and why.
-                ${this._dirty ? html`<strong>Showing unsaved changes.</strong>` : nothing}
-              </p>
+              ${this._dirty ? html`<p class="card-subtitle"><strong>Showing unsaved changes.</strong></p>` : nothing}
             </div>
             ${this._renderProfileSelect()}
           </div>
-          <div class="summary">
-            <span><strong>${all.length}</strong> entities</span>
-            <span class="badge allow">${counts.read} visible</span>
-            <span class="badge allow">${counts.allow} switch directly</span>
-            <span class="badge ask">${counts.ask} after approval</span>
-            ${Object.entries(data?.hidden ?? {})
+          <p class="summary secondary">
+            ${counts.read} of ${all.length} visible · ${counts.allow} switch directly · ${counts.ask} after approval${Object.entries(
+              data?.hidden ?? {},
+            )
               .filter(([key]) => key === "ha_hidden")
-              .map(([, n]) => html`<span class="secondary">${n} hidden in Home Assistant (not listed)</span>`)}
-          </div>
+              .map(([, n]) => ` · ${n} hidden in Home Assistant`)}
+          </p>
           <div class="filters">
             <ha-input
               class="search"
@@ -1431,10 +1449,26 @@ export class McpGuardAccess extends LitElement {
                 this._filters = { ...this._filters, search: (event.target as HTMLInputElement).value ?? "" };
               }}
             ></ha-input>
+            <ha-button appearance="plain" size="s" @click=${() => (this._showFilters = !this._showFilters)}>
+              <ha-icon slot="start" icon="mdi:filter-variant"></ha-icon>${this._showFilters ? "Hide filters" : "Filters"}
+            </ha-button>
+            ${this._showFilters ? nothing : this._renderFilterChips()}
+            ${filtered
+              ? html`<ha-button
+                  appearance="plain"
+                  size="s"
+                  @click=${() => {
+                    this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "", anytime: "" };
+                  }}
+                  >Clear</ha-button
+                >`
+              : nothing}
+          </div>
+          ${this._showFilters ? html`<div class="filters">
             ${this._filterSelect("access", "Access", [
               { value: "read", label: "Visible" },
-              { value: "allow", label: "Switch directly" },
-              { value: "ask", label: "Switch after approval" },
+              { value: "allow", label: "Switch" },
+              { value: "ask", label: "Ask to switch" },
               { value: "hidden", label: "Hidden" },
             ])}
             ${this._filterSelect("area", "Area", (choices.areas ?? []).filter((c) => c.count).map((c) => ({ value: c.value, label: c.label })))}
@@ -1449,17 +1483,7 @@ export class McpGuardAccess extends LitElement {
               { value: "yes", label: "Usable while locked" },
               { value: "no", label: "Only when unlocked" },
             ])}
-            ${filtered
-              ? html`<ha-button
-                  appearance="plain"
-                  size="s"
-                  @click=${() => {
-                    this._filters = { search: "", domain: "", area: "", floor: "", integration: "", access: "", ai: "", anytime: "" };
-                  }}
-                  >Clear</ha-button
-                >`
-              : nothing}
-          </div>
+          </div>` : nothing}
           ${this._selected.length
             ? html`<div class="bulk" role="region" aria-label="Bulk label">
                 <strong>${this._selected.length} selected</strong>
@@ -1505,9 +1529,6 @@ export class McpGuardAccess extends LitElement {
                 ></ha-data-table>`}
             ${this._entitiesLoading && data ? html`<div class="table-busy"><ha-spinner size="small"></ha-spinner></div>` : nothing}
           </div>
-          <p class="secondary foot">
-            Showing ${rows.length} of ${all.length}. Select rows to label them; open a row for its details.
-          </p>
         </ha-card>
       </div>
     `;
@@ -1547,10 +1568,7 @@ export class McpGuardAccess extends LitElement {
           <div class="card-head">
             <div>
               <h2 class="card-title">Policy as YAML</h2>
-              <p class="card-subtitle">
-                The whole policy: profiles, limits and approvals. The builder edits the same thing. Check before
-                you save; nothing changes for agents until you save.
-              </p>
+              <p class="card-subtitle">Nothing changes for agents until you save.</p>
             </div>
             <div class="head-actions">
               <ha-button appearance="plain" size="s" @click=${() => void navigator.clipboard?.writeText(this._yaml)}>
@@ -1571,7 +1589,6 @@ export class McpGuardAccess extends LitElement {
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Impact</h2>
-                  <p class="card-subtitle">Entities each profile could reach with this policy, against what is saved.</p>
                 </div>
               </div>
               <div class="card-body">
@@ -1953,11 +1970,25 @@ export class McpGuardAccess extends LitElement {
         white-space: nowrap;
       }
       .summary {
-        align-items: center;
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px 12px;
+        font-size: 13px;
+        margin: 0;
         padding: 12px 20px 0;
+      }
+      .chip {
+        align-items: center;
+        background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
+        border: 0;
+        border-radius: 999px;
+        color: var(--primary-text-color);
+        cursor: pointer;
+        display: inline-flex;
+        font: inherit;
+        font-size: 12.5px;
+        gap: 4px;
+        padding: 3px 6px 3px 10px;
+      }
+      .chip ha-icon {
+        --mdc-icon-size: 14px;
       }
       .filters {
         align-items: center;
@@ -2008,10 +2039,6 @@ export class McpGuardAccess extends LitElement {
       }
       .row-icon {
         color: var(--secondary-text-color);
-      }
-      .foot {
-        margin: 0;
-        padding: 10px 20px 14px;
       }
       .head-actions {
         display: flex;

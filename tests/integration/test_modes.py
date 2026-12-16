@@ -164,6 +164,7 @@ async def test_unlock_round_trip_expiry_and_cooldown(
     (conn_id,) = rt.unlocked
     events = [r for r in rt.audit.records if r.event == "unlocked"]
     assert events[-1].detail == {"via": "phone", "hours": 2} and events[-1].approver == phone.user_id
+    assert events[-1].client == rt.store.connections[conn_id].client_name  # reads on its own in Activity
 
     rt.unlocked[conn_id] = 0.0  # the window ran out
     again = (await call(client, token, "get_state", {"entity_ids": ["light.desk"]}))["structuredContent"]

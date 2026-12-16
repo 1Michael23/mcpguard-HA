@@ -20,6 +20,7 @@ export interface HomeAssistant {
   states?: Record<string, HassEntity>;
   language?: string;
   locale?: { language?: string };
+  user?: { id: string; name?: string };
 }
 
 export function humanize(value: string): string {
@@ -28,9 +29,10 @@ export function humanize(value: string): string {
 }
 
 const PROFILE_NAMES: Record<string, string> = {
-  claude_chat: "Claude chat",
-  claude_code: "Claude Code",
-  log_agent: "Log agent",
+  // Display names only: the stored keys stay, so existing policies need no migration.
+  claude_chat: "Chat",
+  claude_code: "Developer",
+  log_agent: "Read only",
 };
 
 export function profileName(name: string): string {

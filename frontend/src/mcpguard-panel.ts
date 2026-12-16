@@ -232,6 +232,9 @@ class McpGuardPanel extends LitElement {
     _entityFilter: { state: true },
     _facets: { state: true },
     _placeFilter: { state: true },
+    _showConnect: { state: true },
+    _expanded: { state: true },
+    _showFilters: { state: true },
   };
 
   declare hass: HomeAssistant | undefined;
@@ -266,6 +269,9 @@ class McpGuardPanel extends LitElement {
   declare _entityFilter: string;
   declare _facets: Facets;
   declare _placeFilter: { area_id: string; floor_id: string; integration: string };
+  declare _showConnect: boolean;
+  declare _expanded: string;
+  declare _showFilters: boolean;
 
   private _connected = false;
   private _loadRequested = false;
@@ -307,6 +313,9 @@ class McpGuardPanel extends LitElement {
     this._entityFilter = "";
     this._facets = { clients: [], tools: [] };
     this._placeFilter = { area_id: "all", floor_id: "all", integration: "all" };
+    this._showConnect = false;
+    this._expanded = "";
+    this._showFilters = false;
   }
 
   override connectedCallback(): void {
@@ -886,6 +895,22 @@ class McpGuardPanel extends LitElement {
     );
   }
 
+  private _formatClock(ts: string): string {
+    const date = new Date(ts);
+    if (Number.isNaN(date.getTime())) return ts;
+    return this._formatter({ hour: "2-digit", minute: "2-digit" }).format(date);
+  }
+
+  private _dayLabel(ts: string): string {
+    const date = new Date(ts);
+    if (Number.isNaN(date.getTime())) return "";
+    const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const days = Math.round((start(new Date()) - start(date)) / 86_400_000);
+    if (days === 0) return "Today";
+    if (days === 1) return "Yesterday";
+    return this._formatter({ weekday: "long", month: "short", day: "numeric" }).format(date);
+  }
+
   private _formatDate(seconds: number): string {
     const date = new Date(seconds * 1000);
     if (Number.isNaN(date.getTime())) return "";
@@ -927,7 +952,7 @@ class McpGuardPanel extends LitElement {
     }
     if (record.event === "mode_changed") {
       const to = MODES.find((m) => m.value === record.detail?.to)?.label ?? String(record.detail?.to ?? "");
-      return record.detail?.source === "quiet_hours" ? `Mode: ${to} (quiet hours)` : `Mode: ${to}`;
+      return `Mode: ${to}`;
     }
     return humanize(record.event);
   }
@@ -943,15 +968,6 @@ class McpGuardPanel extends LitElement {
     return "neutral";
   }
 
-  private _recordIcon(record: AuditRecord): string {
-    if (record.decision === "deny") return "mdi:cancel";
-    if (record.decision === "ask") return "mdi:hand-back-right";
-    if (record.event === "tool_call") return "mdi:wrench";
-    if (record.event.startsWith("connection_")) return "mdi:link-variant";
-    if (record.event.startsWith("approval_")) return "mdi:cellphone";
-    if (record.event.startsWith("auth_")) return "mdi:key";
-    return "mdi:history";
-  }
 
   /** Labelled, non-empty fields of a record; arguments and extra detail stay compact JSON. */
   private _recordFields(record: AuditRecord): [string, string][] {
@@ -972,7 +988,7 @@ class McpGuardPanel extends LitElement {
       ["Entities", record.resolved_entities.map((id) => this._entityName(id)).join(", ")],
       ["Arguments", isEmpty(record.args) ? null : JSON.stringify(record.args)],
       ["Detail", isEmpty(record.detail) ? null : JSON.stringify(record.detail)],
-      ["Approver", record.approver],
+      ["Approver", this._who(record.approver) || record.approver],
       ["Proposal", record.proposal_id],
       ["Duration", record.duration_ms !== null && record.duration_ms !== undefined ? `${record.duration_ms} ms` : null],
       ["Record ID", record.id],
@@ -1033,17 +1049,10 @@ class McpGuardPanel extends LitElement {
     const busy = Boolean(this._busy);
     return html`
       <div class="row">
-        <div class="icon-tile ask">
-          <ha-icon icon="mdi:cellphone-link"></ha-icon>
-        </div>
         <div class="row-main">
-          <div class="row-title">
-            <span>${request.client}</span>
-            <span class="badge ask">Pending</span>
-          </div>
+          <div class="row-title"><span>${request.client}</span></div>
           <div class="row-meta">
-            Profile ${profileName(request.profile)} · Check the phone prompt or approve here with code
-            <span class="code">${request.words}</span>
+            ${profileName(request.profile)} · code <span class="code">${request.words}</span>
           </div>
         </div>
         <div class="row-actions">
@@ -1072,21 +1081,19 @@ class McpGuardPanel extends LitElement {
   private _renderConnectionRow(connection: ConnectionInfo) {
     const isStatic = connection.kind === "static";
     const busy = Boolean(this._busy);
-    const meta: string[] = [
-      connection.last_used_at ? `Last used ${this._relativeTime(connection.last_used_at)}` : "Never used",
-      `Created ${this._formatDate(connection.created_at)}`,
-    ];
-    if (connection.last_ip) meta.push(`Last IP ${connection.last_ip}`);
-    if (isStatic) meta.push("No approval prompts");
+    const open = this._expanded === connection.id;
     const unlockedFor =
       connection.unlocked_until !== null ? Math.max(0, connection.unlocked_until - Date.now() / 1000) : 0;
-    const lockChip = connection.locked
-      ? html`<span class="badge neutral"><ha-icon icon="mdi:lock-outline"></ha-icon>Locked</span>`
+    const state = connection.locked
+      ? html`<span class="badge">Locked</span>`
       : connection.unlocked_until !== null
-        ? html`<span class="badge allow"
-            ><ha-icon icon="mdi:lock-open-variant-outline"></ha-icon>Unlocked · ${formatDuration(unlockedFor)}</span
-          >`
+        ? html`<span class="badge allow">Unlocked · ${formatDuration(unlockedFor)}</span>`
         : nothing;
+    const meta = [
+      isStatic ? "Static token" : "Connected app",
+      profileName(connection.profile),
+      connection.last_used_at ? `used ${this._relativeTime(connection.last_used_at).toLowerCase()}` : "never used",
+    ];
     const profileOptions: SelectOption[] = this._profiles.map((profile) => ({
       value: profile.name,
       label: profileName(profile.name),
@@ -1094,46 +1101,52 @@ class McpGuardPanel extends LitElement {
       disabled: isStatic && profile.ask_tier,
     }));
     return html`
-      <div class="row">
-        <div class="icon-tile ${isStatic ? "neutral" : "allow"}">
-          <ha-icon icon=${isStatic ? "mdi:robot" : "mdi:account-key"}></ha-icon>
-        </div>
+      <div class="row conn-row">
         <div class="row-main">
-          <div class="row-title">
-            <span>${connection.client_name}</span>
-            <span class="badge">${isStatic ? "Static token" : "OAuth"}</span>
-            ${lockChip}
-          </div>
+          <div class="row-title"><span>${connection.client_name}</span>${state}</div>
           <div class="row-meta">${meta.join(" · ")}</div>
         </div>
         <div class="row-actions">
-          <ha-select
-            class="profile-select"
-            label="Profile"
-            .options=${profileOptions}
-            .value=${connection.profile}
-            .disabled=${busy || profileOptions.length === 0}
-            @selected=${(event: SelectEvent) => void this._changeProfile(connection, event)}
-          ></ha-select>
           ${connection.locked && this._mode() !== "quiet"
-            ? html`<ha-button appearance="outlined" ?disabled=${busy} @click=${() => void this._setUnlocked(connection, true)}
+            ? html`<ha-button appearance="outlined" size="s" ?disabled=${busy} @click=${() => void this._setUnlocked(connection, true)}
                 >Unlock</ha-button
               >`
             : connection.unlocked_until !== null
-              ? html`<ha-button appearance="plain" ?disabled=${busy} @click=${() => void this._setUnlocked(connection, false)}
+              ? html`<ha-button appearance="plain" size="s" ?disabled=${busy} @click=${() => void this._setUnlocked(connection, false)}
                   >Lock</ha-button
                 >`
               : nothing}
-          <ha-button
-            appearance="plain"
-            variant="danger"
-            ?disabled=${busy}
-            @click=${() => this._openRevoke(connection)}
+          <ha-icon-button
+            .label=${open ? "Hide details" : "More"}
+            aria-expanded=${open ? "true" : "false"}
+            @click=${() => {
+              this._expanded = open ? "" : connection.id;
+            }}
           >
-            Revoke
-          </ha-button>
+            <ha-icon icon=${open ? "mdi:chevron-up" : "mdi:dots-horizontal"}></ha-icon>
+          </ha-icon-button>
         </div>
       </div>
+      ${open
+        ? html`<div class="conn-details">
+            <ha-select
+              class="profile-select"
+              label="Profile"
+              .options=${profileOptions}
+              .value=${connection.profile}
+              .disabled=${busy || profileOptions.length === 0}
+              @selected=${(event: SelectEvent) => void this._changeProfile(connection, event)}
+            ></ha-select>
+            <span class="row-meta"
+              >Created ${this._formatDate(connection.created_at)}${connection.last_ip
+                ? ` · last IP ${connection.last_ip}`
+                : ""}${isStatic ? " · never asks for approval" : ""}</span
+            >
+            <ha-button appearance="plain" variant="danger" size="s" ?disabled=${busy} @click=${() => this._openRevoke(connection)}
+              >Revoke</ha-button
+            >
+          </div>`
+        : nothing}
     `;
   }
 
@@ -1157,25 +1170,16 @@ class McpGuardPanel extends LitElement {
     const url = status.connector_url;
     return html`
       <ha-card>
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">Connect a client</h2>
-            <p class="card-subtitle">New clients need approval on an approver phone before they can connect.</p>
-          </div>
-        </div>
+        <div class="card-head"><h2 class="card-title">Connect an agent</h2></div>
         <div class="card-body padded connect">
           ${url
             ? html`
                 ${this._renderCopyLine("url", "Connector URL", url)}
-                <p class="hint">
-                  <strong>Claude</strong> (web, desktop, mobile): Settings → Connectors → Add custom connector, paste the
-                  URL, then Connect.
-                </p>
-                ${this._renderCopyLine("code", "Claude Code", `claude mcp add --transport http mcpguard ${url}`)}
+                <p class="hint">Add this URL to your agent as a remote MCP server. New agents need approval on your phone.</p>
               `
             : html`<ha-alert alert-type="warning">
-                MCP Guard has no HTTPS external URL, so Claude cannot connect. Set up Nabu Casa remote access or an
-                external URL, then reconfigure MCP Guard.
+                MCP Guard has no HTTPS external URL, so agents cannot connect. Set up remote access or an external URL,
+                then reconfigure MCP Guard.
               </ha-alert>`}
         </div>
       </ha-card>
@@ -1186,15 +1190,12 @@ class McpGuardPanel extends LitElement {
     const noAsk = this._noAskProfiles();
     return html`
       <div class="stack">
-        ${this._renderConnect()}
+        ${this._connections.length === 0 || this._showConnect || !this._status?.connector_url ? this._renderConnect() : nothing}
         ${this._requests.length
           ? html`
               <ha-card>
                 <div class="card-head">
-                  <div>
-                    <h2 class="card-title">Pending connection requests</h2>
-                    <p class="card-subtitle">Approve or reject new AI clients before they can connect.</p>
-                  </div>
+                  <h2 class="card-title">Waiting for approval</h2>
                 </div>
                 <div class="card-body">${this._requests.map((request) => this._renderRequestRow(request))}</div>
               </ha-card>
@@ -1202,14 +1203,7 @@ class McpGuardPanel extends LitElement {
           : nothing}
         <ha-card>
           <div class="card-head">
-            <div>
-              <h2 class="card-title">Connections</h2>
-              <p class="card-subtitle">
-                ${this._connections.length === 0
-                  ? "No active connections"
-                  : `${this._connections.length} active ${this._connections.length === 1 ? "connection" : "connections"}`}
-              </p>
-            </div>
+            <h2 class="card-title">Connections</h2>
             <div class="head-actions">
               ${this._connections.some((c) => c.unlocked_until !== null)
                 ? html`<ha-button
@@ -1219,13 +1213,21 @@ class McpGuardPanel extends LitElement {
                     >Lock all</ha-button
                   >`
                 : nothing}
+              ${this._connections.length && this._status?.connector_url
+                ? html`<ha-button
+                    appearance="plain"
+                    @click=${() => {
+                      this._showConnect = !this._showConnect;
+                    }}
+                    >${this._showConnect ? "Hide URL" : "Connect"}</ha-button
+                  >`
+                : nothing}
               <ha-button
-                appearance="outlined"
+                appearance="plain"
                 ?disabled=${noAsk.length === 0 || Boolean(this._busy)}
                 @click=${this._openCreate}
               >
-                <ha-icon slot="start" icon="mdi:plus"></ha-icon>
-                Create static token
+                Static token
               </ha-button>
             </div>
           </div>
@@ -1234,7 +1236,7 @@ class McpGuardPanel extends LitElement {
               ? this._renderEmpty(
                   "mdi:link-variant",
                   "No connections yet",
-                  "Connect Claude with the connector URL above, or create a static token for an unattended agent.",
+                  "Add the connector URL to an agent, or create a static token for one that runs unattended.",
                 )
               : this._connections.map((connection) => this._renderConnectionRow(connection))}
           </div>
@@ -1249,54 +1251,102 @@ class McpGuardPanel extends LitElement {
     return all.map((value) => ({ value, label: value }));
   }
 
+  /** A user ID or name from the audit log, as a name where this browser knows it. */
+  private _who(value: unknown): string {
+    if (typeof value !== "string" || !value) return "";
+    const user = this.hass?.user;
+    if (user && value === user.id) return user.name ?? "";
+    return /^[0-9a-f]{32}$/.test(value) ? "" : value;
+  }
+
+  /** "Kitchen lights", "Kitchen lights, Bedside lamp" or "Kitchen lights and 3 more". */
+  private _entitySummary(ids: string[]): string {
+    if (ids.length === 0) return "";
+    const names = ids.map((id) => this._entityName(id));
+    if (names.length <= 2) return names.join(", ");
+    return `${names[0]} and ${names.length - 1} more`;
+  }
+
   private _renderActivityRecord(record: AuditRecord) {
-    const tone = this._recordTone(record);
     const blocked = record.detail?.lock_blocked ? namedEntities(record.args) : [];
-    // Only decisions get a badge; for other events the title already says what happened.
-    const badge = record.decision ? DECISION_LABEL[record.decision] ?? humanize(record.decision) : "";
-    const meta: string[] = [this._formatTime(record.ts)];
-    if (record.client) meta.push(record.client);
-    if (record.outcome && record.outcome !== "ok" && record.outcome !== record.event && record.outcome !== "denied") {
-      meta.push(record.outcome.replaceAll("_", " "));
+    // Colour only what needs a look: denials, failures and calls the lock cut short.
+    const tone = blocked.length ? "ask" : this._recordTone(record) === "deny" ? "deny" : "";
+    const client =
+      record.client ?? this._connections.find((c) => c.id === record.connection_id)?.client_name ?? null;
+    const parts: string[] = [];
+    if (client) parts.push(client);
+    if (record.event === "mode_changed") {
+      if (record.detail?.source === "quiet_hours") parts.push("quiet hours");
+      else if (this._who(record.detail?.user_id)) parts.push(`by ${this._who(record.detail?.user_id)}`);
+    } else if (record.event === "unlocked" && record.detail?.via) {
+      parts.push(record.detail.via === "phone" ? "from the phone" : `from the ${String(record.detail.via).replaceAll("_", " ")}`);
     }
-    if (record.rule) meta.push(ruleText(record.rule));
-    if (record.duration_ms !== null && record.duration_ms !== undefined) meta.push(`${record.duration_ms} ms`);
-    if (record.resolved_entities.length) {
-      meta.push(`${record.resolved_entities.length} ${record.resolved_entities.length === 1 ? "entity" : "entities"}`);
+    if (record.decision === "deny") parts.push(record.rule ? `denied: ${ruleText(record.rule).toLowerCase()}` : "denied");
+    else if (record.decision === "ask") parts.push("needs approval");
+    if (record.outcome && !["ok", "denied", "approval_unavailable", record.event].includes(record.outcome)) {
+      parts.push(record.outcome.replaceAll("_", " "));
     }
+    const named = namedEntities(record.args);
+    const entities = this._entitySummary(blocked.length ? [] : named.length ? named : record.resolved_entities);
+    if (entities) parts.push(entities);
     return html`
-      <div class="row activity-row">
-        <div class="icon-tile ${tone}">
-          <ha-icon icon=${this._recordIcon(record)}></ha-icon>
-        </div>
-        <div class="row-main">
-          <div class="row-title">
-            <span>${this._activityTitle(record)}</span>
-            ${badge ? html`<span class="badge ${tone}">${badge}</span>` : nothing}
-            ${record.detail?.lock_blocked ? html`<span class="badge neutral">Locked</span>` : nothing}
-          </div>
-          <div class="row-meta">${meta.join(" · ")}</div>
-          ${blocked.length
-            ? html`<div class="row-meta">
-                Blocked by the lock: ${blocked.map((id) => this._entityName(id)).join(", ")}
-                <ha-button
-                  size="s"
-                  appearance="plain"
-                  ?disabled=${Boolean(this._busy)}
-                  @click=${() => void this._allowAnytime(blocked)}
-                  >Allow anytime</ha-button
-                >
-              </div>`
-            : nothing}
-          <details class="record-details">
-            <summary>Details</summary>
-            <dl class="fields">
-              ${this._recordFields(record).map(([label, value]) => html`<dt>${label}</dt><dd>${value}</dd>`)}
-            </dl>
-          </details>
-        </div>
-      </div>
+      <details class="log-row ${tone}">
+        <summary>
+          <span class="log-time">${this._formatClock(record.ts)}</span>
+          <span class="log-title">${this._activityTitle(record)}</span>
+          <span class="log-meta">${parts.join(" · ")}</span>
+        </summary>
+        <dl class="fields">
+          ${this._recordFields(record).map(([label, value]) => html`<dt>${label}</dt><dd>${value}</dd>`)}
+        </dl>
+      </details>
+      ${blocked.length
+        ? html`<div class="log-note">
+            Locked out of ${blocked.map((id) => this._entityName(id)).join(", ")}
+            <ha-button size="s" appearance="plain" ?disabled=${Boolean(this._busy)} @click=${() => void this._allowAnytime(blocked)}
+              >Allow anytime</ha-button
+            >
+          </div>`
+        : nothing}
     `;
+  }
+
+  /** Records with a heading whenever the day changes. */
+  private _renderActivityList() {
+    let day = "";
+    return this._records.map((record) => {
+      const label = this._dayLabel(record.ts);
+      const heading = label !== day ? html`<div class="log-day">${label}</div>` : nothing;
+      day = label;
+      return html`${heading}${this._renderActivityRecord(record)}`;
+    });
+  }
+
+  /** Active Activity filters as removable chips, shown while the filter panel is closed. */
+  private _renderFilterChips() {
+    const chips: [string, () => void][] = [];
+    if (this._decisionFilter !== "all")
+      chips.push([humanize(this._decisionFilter), () => (this._decisionFilter = "all")]);
+    if (this._clientFilter !== "all") chips.push([this._clientFilter, () => (this._clientFilter = "all")]);
+    if (this._toolFilter !== "all") chips.push([this._toolFilter, () => (this._toolFilter = "all")]);
+    for (const [key, value] of Object.entries(this._placeFilter)) {
+      if (value === "all") continue;
+      const choices = (key === "area_id" ? this._facets.areas : key === "floor_id" ? this._facets.floors : this._facets.integrations) ?? [];
+      const label = choices.find((c) => c.value === value)?.label ?? value;
+      chips.push([label, () => (this._placeFilter = { ...this._placeFilter, [key]: "all" })]);
+    }
+    return chips.map(
+      ([label, clear]) => html`<button
+        class="chip"
+        title="Remove filter"
+        @click=${() => {
+          clear();
+          void this._load(false);
+        }}
+      >
+        ${label}<ha-icon icon="mdi:close"></ha-icon>
+      </button>`,
+    );
   }
 
   private _renderActivity() {
@@ -1310,46 +1360,12 @@ class McpGuardPanel extends LitElement {
       <div class="stack">
         <ha-card>
           <div class="card-head">
-            <div>
-              <h2 class="card-title">Activity</h2>
-              <p class="card-subtitle">Recent tool calls and access events.</p>
-            </div>
-            <ha-button appearance="plain" ?disabled=${this._records.length === 0} @click=${this._exportActivity}>
-              <ha-icon slot="start" icon="mdi:download"></ha-icon>
-              Export
-            </ha-button>
+            <h2 class="card-title">Activity</h2>
+            <ha-icon-button .label=${"Export"} ?disabled=${this._records.length === 0} @click=${this._exportActivity}>
+              <ha-icon icon="mdi:download"></ha-icon>
+            </ha-icon-button>
           </div>
           <div class="filters">
-            <ha-select
-              class="filter-select"
-              label="Decision"
-              .options=${options}
-              .value=${this._decisionFilter}
-              @selected=${this._onDecisionFilterSelected}
-            ></ha-select>
-            <ha-select
-              class="filter-select"
-              label="Client"
-              .options=${[
-                { value: "all", label: "All clients" },
-                ...this._facetOptions(this._facets.clients, this._clientFilter),
-              ]}
-              .value=${this._clientFilter}
-              @selected=${(event: SelectEvent) => this._onFacetSelected("client", event)}
-            ></ha-select>
-            <ha-select
-              class="filter-select"
-              label="Tool"
-              .options=${[
-                { value: "all", label: "All tools" },
-                ...this._facetOptions(this._facets.tools, this._toolFilter),
-              ]}
-              .value=${this._toolFilter}
-              @selected=${(event: SelectEvent) => this._onFacetSelected("tool", event)}
-            ></ha-select>
-            ${this._renderPlaceFilter("area_id", "Area", this._facets.areas)}
-            ${this._renderPlaceFilter("floor_id", "Floor", this._facets.floors)}
-            ${this._renderPlaceFilter("integration", "Integration", this._facets.integrations)}
             <ha-input
               class="filter-input"
               label="Entity"
@@ -1357,20 +1373,57 @@ class McpGuardPanel extends LitElement {
               .value=${this._entityFilter}
               @input=${this._onEntityFilterInput}
             ></ha-input>
+            <ha-button
+              appearance="plain"
+              size="s"
+              @click=${() => {
+                this._showFilters = !this._showFilters;
+              }}
+            >
+              <ha-icon slot="start" icon="mdi:filter-variant"></ha-icon>${this._showFilters ? "Hide filters" : "Filters"}
+            </ha-button>
+            ${this._showFilters ? nothing : this._renderFilterChips()}
             ${this._activityFiltered()
               ? html`<ha-button appearance="plain" size="s" @click=${this._clearActivityFilters}>Clear</ha-button>`
               : nothing}
           </div>
-          <div class="card-body">
+          ${this._showFilters
+            ? html`<div class="filters">
+                <ha-select
+                  class="filter-select"
+                  label="Decision"
+                  .options=${options}
+                  .value=${this._decisionFilter}
+                  @selected=${this._onDecisionFilterSelected}
+                ></ha-select>
+                <ha-select
+                  class="filter-select"
+                  label="Client"
+                  .options=${[
+                    { value: "all", label: "All clients" },
+                    ...this._facetOptions(this._facets.clients, this._clientFilter),
+                  ]}
+                  .value=${this._clientFilter}
+                  @selected=${(event: SelectEvent) => this._onFacetSelected("client", event)}
+                ></ha-select>
+                <ha-select
+                  class="filter-select"
+                  label="Tool"
+                  .options=${[{ value: "all", label: "All tools" }, ...this._facetOptions(this._facets.tools, this._toolFilter)]}
+                  .value=${this._toolFilter}
+                  @selected=${(event: SelectEvent) => this._onFacetSelected("tool", event)}
+                ></ha-select>
+                ${this._renderPlaceFilter("area_id", "Area", this._facets.areas)}
+                ${this._renderPlaceFilter("floor_id", "Floor", this._facets.floors)}
+                ${this._renderPlaceFilter("integration", "Integration", this._facets.integrations)}
+              </div>`
+            : nothing}
+          <div class="card-body log">
             ${this._records.length === 0
               ? this._activityFiltered()
                 ? this._renderEmpty("mdi:filter-variant", "No matching activity", "Try other filters, or clear them.")
-                : this._renderEmpty(
-                    "mdi:history",
-                    "No activity yet",
-                    "Tool calls and connection events will appear here.",
-                  )
-              : this._records.map((record) => this._renderActivityRecord(record))}
+                : this._renderEmpty("mdi:history", "No activity yet", "Tool calls and connection events will appear here.")
+              : this._renderActivityList()}
           </div>
         </ha-card>
       </div>
@@ -1543,50 +1596,40 @@ class McpGuardPanel extends LitElement {
             >
           </ha-alert>`
         : nothing}
-      ${enabled === true ? this._renderModeStrip(status) : nothing}
     `;
   }
 
-  private _renderModeStrip(status: StatusInfo) {
+  /** Quiet · Locked · Open (the mode select) and an On toggle (the kill switch), on the title row. */
+  private _renderModeSwitch() {
+    const status = this._status;
+    if (!status) return nothing;
+    const enabled = this._enabled();
     const mode = this._mode() ?? "locked";
-    const current = MODES.find((m) => m.value === mode) ?? MODES[1];
     const quiet = status.quiet_hours;
-    return html`<div class="mode-strip">
+    return html`
       <div class="mode-group" role="radiogroup" aria-label="Access mode">
         ${MODES.map(
-          (m) => html`<ha-button
+          (m) => html`<button
+            class="segment ${m.value === mode ? "active" : ""}"
             role="radio"
             aria-checked=${m.value === mode ? "true" : "false"}
-            size="s"
-            appearance=${m.value === mode ? "filled" : "plain"}
-            variant=${m.value === mode ? "brand" : "neutral"}
-            ?disabled=${this._toggling || !status.mode_entity}
+            title=${m.value === "quiet" && quiet ? `${m.help} Quiet hours ${quiet.start}–${quiet.end}.` : m.help}
+            ?disabled=${this._toggling || !status.mode_entity || enabled === false}
             @click=${() => void this._setMode(m.value)}
           >
-            <ha-icon slot="start" icon=${m.icon}></ha-icon>${m.label}
-          </ha-button>`,
+            <ha-icon icon=${m.icon}></ha-icon><span>${m.label}</span>
+          </button>`,
         )}
-        <ha-button
-          size="s"
-          appearance="plain"
-          variant="danger"
-          ?loading=${this._toggling}
+      </div>
+      <label class="power" title="Agent access. Off denies every agent call.">
+        <ha-switch
+          .checked=${enabled !== false}
           ?disabled=${this._toggling || !status.kill_switch}
-          @click=${() => void this._setEnabled(false)}
-          >Off</ha-button
-        >
-      </div>
-      <div class="mode-help">
-        ${current.help}
-        ${quiet ? html` Quiet hours ${quiet.start}–${quiet.end}.` : nothing}
-        <a
-          href="/config/scene/dashboard"
-          @click=${(event: Event) => this._goTo(event, "/config/scene/dashboard")}
-          >Set it from scenes and automations</a
-        >
-        (entity <code>${status.mode_entity ?? "select.mcpguard_mode"}</code>).
-      </div>
-    </div>`;
+          @change=${(event: Event) => void this._setEnabled((event.target as HTMLInputElement).checked)}
+        ></ha-switch>
+        <span>${enabled === false ? "Off" : "On"}</span>
+      </label>
+    `;
   }
 
   private _renderTabPanel() {
@@ -1625,11 +1668,13 @@ class McpGuardPanel extends LitElement {
                 : html`<ha-icon icon="mdi:shield-key"></ha-icon>`}
               <h1>MCP Guard</h1>
             </div>
-            <p class="subtitle">AI access, approvals and activity for Home Assistant</p>
           </div>
-          <ha-icon-button .label=${"Refresh"} ?disabled=${this._loading} @click=${() => void this._load(true)}>
-            <ha-icon icon="mdi:refresh"></ha-icon>
-          </ha-icon-button>
+          <div class="header-controls">
+            ${this._renderModeSwitch()}
+            <ha-icon-button .label=${"Refresh"} ?disabled=${this._loading} @click=${() => void this._load(true)}>
+              <ha-icon icon="mdi:refresh"></ha-icon>
+            </ha-icon-button>
+          </div>
         </div>
         ${this._renderStatus()}
         <nav
@@ -1713,16 +1758,11 @@ class McpGuardPanel extends LitElement {
     }
     h1 {
       margin: 0;
+      white-space: nowrap;
       font-size: 24px;
       font-weight: 500;
       line-height: 1.25;
       letter-spacing: 0;
-    }
-    .subtitle {
-      margin: 4px 0 0;
-      color: var(--secondary-text-color);
-      font-size: 14px;
-      line-height: 1.4;
     }
     .page-header ha-icon-button {
       flex-shrink: 0;
@@ -1814,39 +1854,6 @@ class McpGuardPanel extends LitElement {
     .row + .row {
       border-top: 1px solid var(--divider-color);
     }
-    .icon-tile {
-      align-items: center;
-      background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
-      border-radius: 50%;
-      color: var(--secondary-text-color);
-      display: flex;
-      flex-shrink: 0;
-      height: 40px;
-      justify-content: center;
-      width: 40px;
-    }
-    .icon-tile ha-icon {
-      --mdc-icon-size: 22px;
-    }
-    .icon-tile.allow {
-      background: rgba(67, 160, 71, 0.12);
-      background: color-mix(in srgb, var(--success-color, #43a047) 12%, transparent);
-      color: var(--success-color, #43a047);
-    }
-    .icon-tile.deny {
-      background: rgba(219, 68, 55, 0.12);
-      background: color-mix(in srgb, var(--error-color, #db4437) 12%, transparent);
-      color: var(--error-color, #db4437);
-    }
-    .icon-tile.ask {
-      background: rgba(255, 152, 0, 0.12);
-      background: color-mix(in srgb, var(--warning-color, #ff9800) 14%, transparent);
-      color: var(--warning-color, #ff9800);
-    }
-    .icon-tile.neutral {
-      background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
-      color: var(--secondary-text-color);
-    }
     .row-main {
       display: flex;
       flex: 1;
@@ -1892,7 +1899,6 @@ class McpGuardPanel extends LitElement {
       font-weight: 500;
       line-height: 18px;
       padding: 0 8px;
-      text-transform: capitalize;
       white-space: nowrap;
     }
     .badge.allow {
@@ -1951,15 +1957,6 @@ class McpGuardPanel extends LitElement {
       line-height: 1.45;
       max-width: 360px;
     }
-    .record-details {
-      margin-top: 4px;
-    }
-    .record-details summary {
-      color: var(--primary-color);
-      cursor: pointer;
-      font-size: 12px;
-      width: fit-content;
-    }
     .fields {
       display: grid;
       font-size: 12.5px;
@@ -2000,24 +1997,137 @@ class McpGuardPanel extends LitElement {
       gap: 8px;
       justify-content: flex-end;
     }
-    .mode-strip {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      margin: -4px 0 8px;
-    }
-    .mode-group {
+    .header-controls {
       align-items: center;
       display: flex;
       flex-wrap: wrap;
-      gap: 4px;
+      gap: 8px 12px;
+      justify-content: flex-end;
     }
-    .mode-help {
+    .mode-group {
+      background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
+      border-radius: 999px;
+      display: inline-flex;
+      gap: 2px;
+      padding: 3px;
+    }
+    .segment {
+      align-items: center;
+      background: none;
+      border: 0;
+      border-radius: 999px;
+      color: var(--secondary-text-color);
+      cursor: pointer;
+      display: inline-flex;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      gap: 4px;
+      padding: 5px 12px;
+    }
+    .segment ha-icon {
+      --mdc-icon-size: 16px;
+    }
+    .segment.active {
+      background: var(--card-background-color, #fff);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+      color: var(--primary-text-color);
+    }
+    .segment:disabled {
+      cursor: default;
+      opacity: 0.5;
+    }
+    .segment:focus-visible {
+      outline: 2px solid var(--primary-color);
+    }
+    .power {
+      align-items: center;
+      color: var(--secondary-text-color);
+      display: inline-flex;
+      font-size: 13px;
+      gap: 6px;
+    }
+    .conn-details {
+      align-items: center;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      padding: 0 0 14px;
+    }
+    .log-day {
+      color: var(--secondary-text-color);
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      padding: 16px 0 6px;
+      text-transform: uppercase;
+    }
+    .log-day:first-child {
+      padding-top: 8px;
+    }
+    .log-row {
+      border-left: 3px solid transparent;
+      border-top: 1px solid var(--divider-color);
+      padding: 0 0 0 10px;
+    }
+    .log-day + .log-row {
+      border-top: 0;
+    }
+    .log-row.deny {
+      border-left-color: var(--error-color, #db4437);
+    }
+    .log-row.ask {
+      border-left-color: var(--warning-color, #ff9800);
+    }
+    .log-row summary {
+      align-items: baseline;
+      cursor: pointer;
+      display: flex;
+      flex-wrap: wrap;
+      font-size: 14px;
+      gap: 4px 12px;
+      list-style: none;
+      padding: 10px 0;
+    }
+    .log-row summary::-webkit-details-marker {
+      display: none;
+    }
+    .log-time {
+      color: var(--secondary-text-color);
+      font-size: 12.5px;
+      font-variant-numeric: tabular-nums;
+      min-width: 44px;
+    }
+    .log-title {
+      font-weight: 500;
+    }
+    .log-meta {
       color: var(--secondary-text-color);
       font-size: 13px;
     }
-    .mode-help a {
-      color: var(--primary-color);
+    .log-row .fields {
+      margin: 0 0 12px;
+    }
+    .log-note {
+      color: var(--secondary-text-color);
+      font-size: 13px;
+      margin: -6px 0 8px 13px;
+    }
+    .chip {
+      align-items: center;
+      background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
+      border: 0;
+      border-radius: 999px;
+      color: var(--primary-text-color);
+      cursor: pointer;
+      display: inline-flex;
+      font: inherit;
+      font-size: 12.5px;
+      gap: 4px;
+      padding: 3px 6px 3px 10px;
+    }
+    .chip ha-icon {
+      --mdc-icon-size: 14px;
     }
     .badge ha-icon {
       --mdc-icon-size: 14px;
@@ -2038,17 +2148,24 @@ class McpGuardPanel extends LitElement {
       min-width: 180px;
     }
     @media (max-width: 700px) {
+      .page-header {
+        flex-wrap: wrap;
+      }
+      .header-controls {
+        flex-wrap: nowrap;
+        gap: 8px;
+        justify-content: space-between;
+        width: 100%;
+      }
+      .power span {
+        display: none;
+      }
+    }
     .alert-action {
       /* ha-alert's action column is narrow; keep "Turn on" on one line. */
       flex-shrink: 0;
       min-width: max-content;
       white-space: nowrap;
-    }
-    .activity-row {
-      align-items: flex-start;
-    }
-    .activity-row .icon-tile {
-      margin-top: 2px;
     }
     .alert-link {
       color: var(--primary-color);
@@ -2150,9 +2267,8 @@ class McpGuardPanel extends LitElement {
         align-items: flex-start;
         flex-wrap: wrap;
       }
-      .row-actions {
-        padding-left: 54px;
-        width: 100%;
+      .conn-row {
+        flex-wrap: nowrap;
       }
       .profile-select,
       .filter-select {

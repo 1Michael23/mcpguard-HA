@@ -129,6 +129,7 @@ Remaining:
 | U7 | The server instructions and `TEXT["pending"]` tell agents to call `get_proposal`, which no profile exposes in M1. Generate the instructions from the tools actually available | Low | M3 |
 | U8 ✅ | The static-token dialog mixes a hand-styled `<input>` (outlined) with a filled `ha-select`. Use HA's text field for consistency | Low | M2 |
 | U9 | The Activity list is capped at 100 records with no paging or "load more" | Low | M4 |
+| U10 ✅ | Panel drifting busy: subtitles on every card, chips and icon tiles on every row, all filters always open, product-specific connect instructions. **Done (2026-12-16):** compact header mode switch, one-line connection rows with a ⋯ toggle, compact Activity rows with a Filters button and chips, a single Access column in Entities, neutral profile display names, no product branding | Medium | M3.5 |
 | R4 | Bucketed history `mean` is not time-weighted and empty buckets are omitted (review 2026-12-16) | Low | M4 |
 | L1 ✅ | Preset labels config/diagnostic switches as `AI ask` (133 on the real instance) and the preview is too long to review (see M1 acceptance) | High | M2 |
 | L2 ✅ | Approver step lists watches without a notify service | Low | M2 |
