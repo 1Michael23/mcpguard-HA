@@ -3,7 +3,20 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses semantic versioning.
 
-## [Unreleased] — 0.1.0 (M1 Connect and read)
+## [Unreleased]
+
+## [0.1.1] — 2026-12-16
+
+### Fixed
+
+- Tapping an approval notification (instead of long-pressing it) now opens the MCP Guard
+  Connections page, where the request can still be answered. Before, it opened the default
+  dashboard and the request was left with no buttons (iOS `url`, Android `clickAction`).
+- The MCP Guard logo is used everywhere: sidebar, panel header and kill switch, through a small
+  `mcpguard:` icon set. The `AI never` label gets its own icon for new installs.
+- The panel keeps one width on every tab instead of jumping wider on Profiles, Entities and Config.
+
+## [0.1.0] — 2026-12-16 (M1 Connect and read)
 
 ### Added (publishing)
 
@@ -36,12 +49,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed (panel)
 
-- Tapping an approval notification (instead of long-pressing it) now opens the MCP Guard
-  Connections page, where the request can still be answered. Before, it opened the default
-  dashboard and the request was left with no buttons (iOS `url`, Android `clickAction`).
-- The MCP Guard logo is used everywhere: sidebar, panel header and kill switch, through a small
-  `mcpguard:` icon set. The `AI never` label gets its own icon for new installs.
-- The panel keeps one width on every tab instead of jumping wider on Profiles, Entities and Config.
 - An unclosed `@media` block meant hint, dialog and token-box styles applied only on narrow
   screens.
 

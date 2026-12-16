@@ -1,6 +1,6 @@
 [project]
 name = "mcpguard-ha"
-version = "0.1.0"
+version = "0.1.1"
 description = "A permission and approval gateway between AI agents and Home Assistant"
 requires-python = ">=3.13"
 license = "Apache-2.0"
