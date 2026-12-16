@@ -45,6 +45,16 @@ If you changed the panel (`frontend/src/`), rebuild it and commit the rebuilt
 nix-shell --run 'cd frontend && npm ci && npm run check && npm run build'
 ```
 
+Panel packages are pinned to exact versions in `frontend/package.json` and
+`frontend/package-lock.json`, and `frontend/.npmrc` sets `ignore-scripts=true` so installing them
+runs no package scripts. Always use `npm ci`, not `npm install`.
+
+Before a release, run the full gate (checks plus a reproducible rebuild of the panel bundle):
+
+```sh
+nix-shell --run 'tools/release-check.sh'
+```
+
 Rules of thumb:
 
 - A change to what agents can see or do comes with a test. Attacks go in
@@ -55,6 +65,25 @@ Rules of thumb:
   nothing from the network.
 - For UI changes, check them on the [demo instance](tools/demo/README.md), and retake the README
   screenshots there if they change.
+
+## Home Assistant updates
+
+The dev shell takes Home Assistant from the nixpkgs pinned in `flake.lock`; nothing upgrades
+until you update that lock. Once a monthly release has settled (wait for `X.Y.1` or so):
+
+1. `nix flake update nixpkgs`, review `git diff flake.lock`, and confirm the version with
+   `nix-shell --run 'hass --version'`.
+2. Read the release notes' breaking-changes section and check the code for any API it mentions.
+3. Run `nix-shell --run 'tools/release-check.sh'`; fix failures and look for new Home Assistant
+   deprecation warnings.
+4. Smoke the panel and config flow on the demo instance (`tools/demo/README.md`). Tests cover
+   the Python side; they do not catch changes to Home Assistant's frontend components.
+5. Commit the lock bump on its own (signed). Real-instance checks for auth, phone prompts and
+   Nabu Casa stay at milestone bursts, as `STATUS.md` describes.
+
+Raise the supported minimum (`hacs.json` and `MIN_HA_VERSION` in `const.py`) only when adopting
+a newer API or dropping a workaround; update `CHANGELOG.md` and the plan when you do.
+`tests/unit/test_versions.py` keeps the version declarations and the minimum in sync.
 
 ## Pull requests
 
@@ -68,13 +97,21 @@ security properties it touches. Commits on `main` are signed; please sign yours 
    and `frontend/package-lock.json` (the top-level `version` twice).
 2. In `CHANGELOG.md`, move `[Unreleased]` into a dated `[x.y.z]` section and leave an empty
    `[Unreleased]` above it.
-3. Run all checks, commit ("Release x.y.z"), and create a signed tag `vx.y.z`. The tag must match
-   the manifest version, or the Home Assistant Marketplace rejects the release.
+3. Run `nix-shell --run 'tools/release-check.sh'`, commit ("Release x.y.z"), and create a signed
+   tag `vx.y.z`. The tag must match the manifest version, or the Home Assistant Marketplace rejects
+   the release.
 4. Push the branch and tag, then run the `Validate` workflow on the tag
    (`gh workflow run Validate --ref vx.y.z`). Pushes do not start GitHub Actions on this repository
-   yet, because GitHub's SHA-256 support is still a preview.
+   yet, because GitHub's SHA-256 support is still a preview. `tools/release-check.sh vx.y.z`
+   verifies the signed tag locally.
 5. Publish a GitHub release for the tag, as a pre-release while the version is 0.x, with the
-   changelog section as its notes.
+   changelog section as its notes. Include the tag's commit ID and the SHA-256 of the source
+   archive in the notes so users can verify what they download.
+
+`main` requires signed commits and blocks force pushes and deletion, and `v*` tags cannot be
+updated or deleted (repository rulesets). Workflow actions must be pinned to a full-length commit
+SHA; adding a new action also needs its pattern added to the repository's allowed actions list in
+GitHub settings.
 
 Marketplace requirements that `Validate` checks (hassfest and the HACS action): translations only
 in `translations/en.json` (no `strings.json`), the icon in `custom_components/mcpguard/brand/`,

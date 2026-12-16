@@ -8,7 +8,7 @@ from typing import Any
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.restore_state import RestoreEntity
@@ -76,7 +76,6 @@ class _McpGuardSensor(SensorEntity, RestoreEntity):
 
     def __init__(self, entry: ConfigEntry[Runtime], key: str) -> None:
         self._rt = entry.runtime_data
-        self._key = key
         self._attr_unique_id = f"{entry.entry_id}_{key}"
         self._attr_translation_key = key
         self._attr_device_info = service_device_info(entry)
@@ -87,6 +86,10 @@ class _McpGuardSensor(SensorEntity, RestoreEntity):
         await super().async_added_to_hass()
         protect_own_entity(self.hass, self.entity_id)
 
+    async def _last_state(self) -> State | None:
+        last = await self.async_get_last_state()
+        return None if last is None or last.state in (STATE_UNKNOWN, STATE_UNAVAILABLE) else last
+
 
 class PendingSensor(_McpGuardSensor):
     _attr_icon = "mdi:shield-alert"
@@ -96,17 +99,13 @@ class PendingSensor(_McpGuardSensor):
         self._attr_native_value = _pending_count(self._rt)
 
     @callback
-    def _refresh(self) -> None:
+    def _refresh(self, _prompt: Any = None) -> None:
         self._attr_native_value = _pending_count(self._rt)
         self.async_write_ha_state()
 
-    @callback
-    def _on_broker_change(self, _prompt: Any) -> None:
-        self._refresh()
-
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        self.async_on_remove(self._rt.broker.subscribe(self._on_broker_change))
+        self.async_on_remove(self._rt.broker.subscribe(self._refresh))
         self._attr_native_value = _pending_count(self._rt)
 
 
@@ -122,8 +121,7 @@ class LastDecisionSensor(_McpGuardSensor):
                 break
 
     def _set_from_record(self, rec: AuditRecord) -> bool:
-        decision = _decision_of(rec)
-        if decision is None:
+        if (decision := _decision_of(rec)) is None:
             return False
         self._attr_native_value = decision
         self._attr_extra_state_attributes = {
@@ -139,32 +137,14 @@ class LastDecisionSensor(_McpGuardSensor):
         if self._set_from_record(rec):
             self.async_write_ha_state()
 
-    @callback
-    def _on_bus_decision(self, event: Event) -> None:
-        data = event.data
-        decision = data.get("decision")
-        if not decision:
-            return
-        self._attr_native_value = str(decision)
-        self._attr_extra_state_attributes = {
-            "proposal_id": data.get("proposal_id") or data.get("id"),
-            "client": data.get("client"),
-            "decision": str(decision),
-            "time": dt_util.utcnow().isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-        }
-        self.async_write_ha_state()
-
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(self._rt.audit.subscribe(self._on_audit))
-        self.async_on_remove(self.hass.bus.async_listen(f"{DOMAIN}_decision", self._on_bus_decision))
-        if self._attr_native_value is None:
-            last = await self.async_get_last_state()
-            if last is not None and last.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
-                self._attr_native_value = last.state
-                attributes = {key: last.attributes[key] for key in DECISION_ATTRIBUTES if key in last.attributes}
-                attributes.setdefault("decision", last.state)
-                self._attr_extra_state_attributes = attributes
+        if self._attr_native_value is None and (last := await self._last_state()) is not None:
+            self._attr_native_value = last.state
+            attributes = {key: last.attributes[key] for key in DECISION_ATTRIBUTES if key in last.attributes}
+            attributes.setdefault("decision", last.state)
+            self._attr_extra_state_attributes = attributes
 
 
 class CallsTodaySensor(_McpGuardSensor):
@@ -203,24 +183,21 @@ class CallsTodaySensor(_McpGuardSensor):
         await super().async_added_to_hass()
         self.async_on_remove(self._rt.audit.subscribe(self._on_audit))
         self.async_on_remove(async_track_time_change(self.hass, self._on_midnight, hour=0, minute=0, second=0))
-        if self._attr_native_value == 0:
-            last = await self.async_get_last_state()
-            if (
-                last is not None
-                and last.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE)
-                and dt_util.as_local(last.last_reported).date() == dt_util.now().date()
-            ):
-                try:
-                    restored = int(float(last.state))
-                except (TypeError, ValueError):
-                    restored = None
-                if restored is not None and restored >= 0:
-                    self._restore_total = restored
-                    attrs = last.attributes.get("by_decision")
-                    if isinstance(attrs, dict):
-                        self._restore_by_decision = {
-                            str(key): int(value)
-                            for key, value in attrs.items()
-                            if isinstance(value, (int, float)) and not isinstance(value, bool)
-                        }
-                    self._attr_native_value, self._attr_extra_state_attributes = self._computed()
+        if self._attr_native_value != 0 or (last := await self._last_state()) is None:
+            return
+        if dt_util.as_local(last.last_reported).date() != dt_util.now().date():
+            return
+        try:
+            restored = int(float(last.state))
+        except (TypeError, ValueError):
+            return
+        if restored < 0:
+            return
+        self._restore_total = restored
+        if isinstance(attrs := last.attributes.get("by_decision"), dict):
+            self._restore_by_decision = {
+                str(key): int(value)
+                for key, value in attrs.items()
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+            }
+        self._attr_native_value, self._attr_extra_state_attributes = self._computed()

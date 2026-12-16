@@ -12,11 +12,49 @@ All notable changes to this project are documented here. The format follows
 - `tools/demo/`: a scratch Home Assistant with a realistic house, for UX checks and the README
   screenshots. `tools/brand/make_logo.py` regenerates the logo.
 - A test that fails on invisible formatting characters in the source.
+- A test keeping the release version declarations and the minimum Home Assistant version in sync,
+  and a Home Assistant update checklist in `CONTRIBUTING.md`.
+- A `mcpguard_decision` event on the HA event bus for every tool-call decision (record id,
+  connection, client, profile, tool, decision, rule, outcome, entities — never secrets), for
+  user automations.
+- Unit tests for `entity.py` (shared device info, fixed entity IDs, `protect_own_entity`) and
+  `facts.py` (labels, area, platform, device facts, `usable()`, child-device parent walks).
+- `tools/release-check.sh`: runs every check, rebuilds the panel and fails if the committed
+  bundle changed, and with a tag argument verifies its GPG signature.
+- CI `checks` job (ruff, mypy, pytest, `npm ci --ignore-scripts`, panel typecheck/build and a
+  committed-bundle diff) beside hassfest and the HACS check; Dependabot config for Actions and
+  the panel dev dependencies (grouped, no auto-merge).
+
+### Changed
+
+- The audit store now writes append-only JSON lines to `.storage/mcpguard.audit` instead of
+  rewriting the whole ring buffer on every flush. Pre-action flushes append only the new line;
+  a record's later outcome appends one more line for the same id, and the last line per id wins
+  when loading. The file is compacted atomically at 20,000 lines. The old Store envelope is not
+  read (pre-1.0 format change).
+- Simplification pass with no behaviour change across the Python modules (about 420 lines
+  removed): a shared WebSocket command decorator, tool schema builders, one external URL
+  validator, deduplicated OAuth response helpers, audit/store load helpers and simpler
+  policy/facts/target-resolution code.
+- Supply-chain hardening: npm dependencies are exact-pinned and installs skip lifecycle scripts
+  (`frontend/.npmrc`); `fonttools`, `skia-pathops`, Chromium and ImageMagick come from the
+  pinned dev shell instead of ad hoc packages; release notes include the tag commit ID and the
+  source archive SHA-256.
+- GitHub settings: `main` requires signed commits and blocks force pushes and deletion; `v*`
+  tags are immutable; Actions are SHA-pinned and restricted to an allowlist (GitHub-owned,
+  verified, home-assistant, hacs/action, cachix/install-nix-action); wiki and projects are off.
 
 ### Fixed
 
 - The M0 spike's sanitising regex held literal zero-width and bidi characters; they are escapes
   now.
+- Bucketed `get_history` output is now time-weighted by how long each value was held, and
+  unchanged buckets carry the last value forward instead of being dropped.
+- `get_history` CSV output escapes cells that begin like spreadsheet formulas.
+- Dead code removed (duplicate `@callback`, a trivial wrapper, hard-coded label roles in the
+  options flow, a dead sensor bus subscription) and dead panel CSS, with the bundle rebuilt.
+- Documentation reconciled with the shipped 0.1.x tags: AGENTS.md, STATUS.md, the plan
+  (§16 persistence, §21 milestones, §17.1, §19), README and this changelog.
 
 ## [0.1.1] — 2026-12-16
 
@@ -29,7 +67,7 @@ All notable changes to this project are documented here. The format follows
   `mcpguard:` icon set. The `AI never` label gets its own icon for new installs.
 - The panel keeps one width on every tab instead of jumping wider on Profiles, Entities and Config.
 
-## [0.1.0] — 2026-12-16 (M1 Connect and read)
+## [0.1.0] — 2026-12-16 (Preview: connect, read, control, access modes)
 
 ### Added (publishing)
 

@@ -31,9 +31,7 @@ def _empty(*, status: int, headers: dict[str, str] | None = None) -> web.Respons
 
 
 def _unauthorized(resource_metadata: str, error: str | None = None) -> web.Response:
-    challenge = f'Bearer resource_metadata="{resource_metadata}"'
-    if error:
-        challenge += f', error="{error}"'
+    challenge = f'Bearer resource_metadata="{resource_metadata}"' + (f', error="{error}"' if error else "")
     return _json({"error": "unauthorized"}, status=401, headers={"WWW-Authenticate": challenge})
 
 
@@ -43,27 +41,13 @@ class McpView(HomeAssistantView):
     requires_auth = False
     cors_allowed = True
 
-    @staticmethod
-    def _method_not_allowed(request: web.Request) -> web.Response:
+    async def _method_not_allowed(self, request: web.Request) -> web.Response:
+        # No SSE stream or other methods in v1.
         if runtime_of(request) is None:
             return _empty(status=404)
         return _empty(status=405, headers={"Allow": "POST"})
 
-    async def get(self, request: web.Request) -> web.Response:
-        # No SSE stream in v1.
-        return self._method_not_allowed(request)
-
-    async def delete(self, request: web.Request) -> web.Response:
-        return self._method_not_allowed(request)
-
-    async def put(self, request: web.Request) -> web.Response:
-        return self._method_not_allowed(request)
-
-    async def patch(self, request: web.Request) -> web.Response:
-        return self._method_not_allowed(request)
-
-    async def head(self, request: web.Request) -> web.Response:
-        return self._method_not_allowed(request)
+    get = delete = put = patch = head = _method_not_allowed
 
     async def post(self, request: web.Request) -> web.Response:
         rt = runtime_of(request)
@@ -90,8 +74,7 @@ class McpView(HomeAssistantView):
 
         if request.content_length is not None and request.content_length > MAX_BODY:
             return _json(protocol.error(None, protocol.INVALID_REQUEST, "request too large"), status=413)
-        raw = await request.content.read(MAX_BODY + 1)
-        if len(raw) > MAX_BODY:
+        if len(raw := await request.content.read(MAX_BODY + 1)) > MAX_BODY:
             return _json(protocol.error(None, protocol.INVALID_REQUEST, "request too large"), status=413)
         try:
             msg = json.loads(raw)

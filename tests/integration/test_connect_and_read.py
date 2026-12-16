@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from homeassistant.core import HomeAssistant, State
+from homeassistant.core import HomeAssistant, ServiceCall, State
 from homeassistant.helpers import area_registry as ar, entity_registry as er, issue_registry as ir
 
 from custom_components.mcpguard.const import (
@@ -30,7 +30,7 @@ from custom_components.mcpguard.const import (
 from custom_components.mcpguard.mcp import history
 from custom_components.mcpguard.store import TokenStore
 
-from ..conftest import BASE, RESOURCE, Phone, call, challenge, connect, rpc, started, tap
+from ..conftest import BASE, RESOURCE, Phone, call, challenge, connect, control, rpc, started, tap
 
 pytestmark = pytest.mark.usefixtures("cimd")
 
@@ -446,6 +446,51 @@ async def test_every_call_audited(hass: HomeAssistant, client: Any, phone: Phone
 
 
 @pytest.mark.usefixtures("home")
+async def test_decision_bus_event_payload_on_allow_and_deny(
+    hass: HomeAssistant, client: Any, phone: Phone, services: list[ServiceCall]
+) -> None:
+    """§14.6: every tool-call decision fires `mcpguard_decision` with the record's public fields."""
+    from homeassistant.core import Event, callback
+
+    token = (await connect(hass, client, phone))["access_token"]
+    events: list[Event] = []
+
+    @callback
+    def on_decision(event: Event) -> None:
+        events.append(event)
+
+    unsub = hass.bus.async_listen(f"{DOMAIN}_decision", on_decision)
+    assert unsub is not None
+    await control(client, token, "turn_on", {"entity_id": "light.office_lamp"})
+    await hass.async_block_till_done()
+    assert [e.data["decision"] for e in events] == ["allow"]
+    allow = events[0].data
+    assert allow["record_id"].startswith("a_")
+    assert allow["connection_id"].startswith("c_")
+    assert allow["time"]
+    assert allow["client"] == "Claude"
+    assert allow["profile"] == "claude_chat"
+    assert allow["tool"] == "control"
+    assert allow["rule"] == "label:ai_control"
+    assert allow["outcome"] == "ok"
+    assert allow["proposal_id"] is None
+    assert allow["entities"] == ["light.office_lamp"]
+    assert "args" not in allow and "detail" not in allow  # nothing secret leaves the audit log
+    assert [(c.domain, c.data["entity_id"]) for c in services] == [("light", ["light.office_lamp"])]
+
+    await control(client, token, "turn_on", {"entity_id": "switch.rack"}, key="key-00000002")
+    await hass.async_block_till_done()
+    assert [e.data["decision"] for e in events] == ["allow", "deny"]
+    deny = events[1].data
+    assert deny["tool"] == "control"
+    assert deny["rule"] == "invariant"  # AI never wins
+    assert deny["outcome"] == "denied"
+    assert deny["entities"] == ["switch.rack"]
+    assert [(c.domain, c.data["entity_id"]) for c in services] == [("light", ["light.office_lamp"])]
+    unsub()
+
+
+@pytest.mark.usefixtures("home")
 async def test_policy_invalid_and_missing_profile_are_denials(hass: HomeAssistant, client: Any, phone: Phone) -> None:
     token = (await connect(hass, client, phone))["access_token"]
     rt = hass.data[DOMAIN]
@@ -498,10 +543,10 @@ async def test_audit_flush_failure_denies_without_running_tool(
     token = (await connect(hass, client, phone))["access_token"]
     rt = hass.data[DOMAIN]
 
-    async def fail_save(data: Any) -> None:
+    async def fail_append(text: str) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(rt.audit._store, "async_save", fail_save)
+    monkeypatch.setattr(rt.audit._file, "async_append", fail_append)
     ran = False
     original = TOOLS["get_state"].handler
 

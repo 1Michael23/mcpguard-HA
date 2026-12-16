@@ -2,7 +2,8 @@
 
 Aggregates come from the recorder's long-term statistics when the entity has them (sensors with a
 `state_class`, kept indefinitely), otherwise from bucketing raw history (kept for the recorder's
-retention, 10 days by default). Output is columnar to keep long series small.
+retention, 10 days by default). Bucketed means are time-weighted and the last value carries forward
+through buckets without changes. Output is columnar to keep long series small.
 """
 
 from __future__ import annotations
@@ -35,9 +36,7 @@ RAW_SCAN_MAX = 50_000  # state changes read at most to bucket one page of raw hi
 
 def iso(when: datetime) -> str:
     utc = when.astimezone(dt_util.UTC)
-    if utc.microsecond:
-        return utc.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc.strftime("%Y-%m-%dT%H:%M:%S.%fZ" if utc.microsecond else "%Y-%m-%dT%H:%M:%SZ")
 
 
 def number(value: Any) -> float | None:
@@ -124,42 +123,72 @@ def coverage_warning(source: str, resolution: str, start: datetime, rows: list[l
             "no recorded states in this range: the recorder keeps about 10 days of history by default, "
             "and long-term statistics exist only for entities that record them"
         )
-    if resolution == "raw":
+    first = None if resolution == "raw" else dt_util.parse_datetime(rows[0][0])
+    if first is None or first <= start + PERIODS[resolution] * 2:
         return None
-    first = dt_util.parse_datetime(rows[0][0])
-    if first is None:
-        return None
-    width = PERIODS[resolution]
-    if first > start + width * 2:
-        if source == "statistics":
-            return f"long-term statistics start at {rows[0][0]}, later than the requested start"
-        return (
-            f"recorded states start at {rows[0][0]}, later than the requested start "
-            "(the recorder keeps about 10 days by default)"
-        )
-    return None
+    if source == "statistics":
+        return f"long-term statistics start at {rows[0][0]}, later than the requested start"
+    return (
+        f"recorded states start at {rows[0][0]}, later than the requested start "
+        "(the recorder keeps about 10 days by default)"
+    )
 
 
-def _bucket(points: list[tuple[datetime, str]], start: datetime, width: timedelta) -> tuple[list[list[Any]], bool]:
-    """Per bucket: mean/min/max when every value is numeric, otherwise the last state.
+def _bucket(
+    points: list[tuple[datetime, str]], start: datetime, end: datetime, width: timedelta
+) -> tuple[list[list[Any]], bool]:
+    """Per bucket: time-weighted mean/min/max when every value is numeric, otherwise the last state.
 
     Raw buckets are aligned to the requested start (long-term statistics align to the calendar
-    instead) and labelled with their bucket start. A series with mixed numeric and string values
-    degrades entirely to states, so a mean is never presented as a state.
+    instead) and labelled with their bucket start. Values are weighted by how long they were held:
+    from their own timestamp to the next change, the bucket end, or the end of the range. The last
+    value carries forward into later buckets without changes, so the series has no gaps; buckets
+    before the first change are unknown and stay empty. A series with mixed numeric and string
+    values degrades entirely to states, so a mean is never presented as a state.
     """
-    buckets: dict[int, list[str]] = {}
-    for when, value in points:
-        buckets.setdefault(int((when - start) / width), []).append(value)
-    numeric = bool(points) and all(number(value) is not None for _, value in points)
+    if not points:
+        return [], False
+    numeric = all(number(value) is not None for _, value in points)
+    segments: list[tuple[datetime, datetime, str]] = []
+    for i, (when, value) in enumerate(points):
+        if when >= end:
+            break  # a change at the very end of the range is held for zero time
+        until = min(points[i + 1][0], end) if i + 1 < len(points) else end
+        if until > when:
+            segments.append((when, until, value))
+    first = int((points[0][0] - start) / width)
+    last = int((end - start) / width)
+    if start + width * last >= end:
+        last -= 1
     rows: list[list[Any]] = []
-    for idx in sorted(buckets):
-        values = buckets[idx]
-        t = iso(start + width * idx)
+    for idx in range(first, last + 1):
+        bucket_start = start + width * idx
+        bucket_end = min(start + width * (idx + 1), end)
+        covered = 0.0
+        weighted = 0.0
+        low: float | None = None
+        high: float | None = None
+        last_state: str | None = None
+        for seg_from, seg_until, value in segments:
+            from_ = max(seg_from, bucket_start)
+            until = min(seg_until, bucket_end)
+            if until <= from_:
+                continue
+            duration = (until - from_).total_seconds()
+            covered += duration
+            last_state = value
+            if numeric:
+                num = cast(float, number(value))
+                weighted += num * duration
+                low = num if low is None or num < low else low
+                high = num if high is None or num > high else high
+        if covered <= 0 or last_state is None:
+            continue  # before the first change: no value known, leave the bucket empty
+        t = iso(bucket_start)
         if numeric:
-            nums = [cast(float, number(v)) for v in values]
-            rows.append([t, round(sum(nums) / len(nums), 4), min(nums), max(nums), None])
+            rows.append([t, round(weighted / covered, 4), low, high, None])
         else:
-            rows.append([t, None, None, None, None, state_value(values[-1])])
+            rows.append([t, None, None, None, None, state_value(last_state)])
     return rows, numeric
 
 
@@ -193,7 +222,7 @@ async def series(
                 await _raw(hass, entity_id, start, query_end, RAW_SCAN_MAX), start, width, RAW_SCAN_MAX
             )
             resume = cut or resume
-            raw_rows, numeric = _bucket(points, start, width)
+            raw_rows, numeric = _bucket(points, start, cut or query_end, width)
             if numeric:
                 columns = ["t", "mean", "min", "max"]
                 rows = [row[:4] for row in raw_rows]
@@ -217,6 +246,13 @@ def _value(value: str) -> float | str:
     return n if n is not None else state_value(value)
 
 
+def _csv_cell(value: Any) -> str:
+    """Cell text for CSV: strings that begin like a spreadsheet formula get a quoting prefix."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{value}"
+    return "" if value is None else str(value)
+
+
 def to_csv(all_series: list[dict[str, Any]]) -> str:
     """Long format, one header for every entity: entity_id,t,state,mean,min,max,change."""
     header = ["entity_id", "t", "state", *STAT_COLUMNS]
@@ -227,5 +263,5 @@ def to_csv(all_series: list[dict[str, Any]]) -> str:
         cols = s["columns"]
         for row in s["rows"]:
             cells = dict(zip(cols, row, strict=True))
-            writer.writerow([s["entity_id"], *("" if cells.get(h) is None else cells[h] for h in header[1:])])
+            writer.writerow([s["entity_id"], *(_csv_cell(cells.get(h)) for h in header[1:])])
     return buf.getvalue()

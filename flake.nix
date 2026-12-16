@@ -32,6 +32,8 @@
               haPy.pytest-asyncio
               haPy.pytest-homeassistant-custom-component
               haPy.hypothesis
+              haPy.fonttools
+              haPy.skia-pathops
             ];
           ignoreCollisions = true;
         };
@@ -65,7 +67,11 @@
         };
 
         devShells.default = pkgs.mkShell {
-          packages = [ py haSpike spikeSmoke pkgs.ruff pkgs.mypy pkgs.nodejs pkgs.curl pkgs.jq pkgs.shellcheck ];
+          packages = [
+            py haSpike spikeSmoke
+            pkgs.ruff pkgs.mypy pkgs.nodejs pkgs.curl pkgs.jq pkgs.shellcheck
+            pkgs.imagemagick pkgs.chromium
+          ];
           shellHook = ''
             echo "mcpguard-ha dev shell: HA $(hass --version 2>/dev/null || echo '?')"
             echo "  ha-spike      interactive local HA with the spike"

@@ -24,14 +24,8 @@ ICONS_JS_PATH = f"/api/{DOMAIN}/panel/icons.js"
 ASSETS = {PANEL_JS_PATH: f"{PANEL_ELEMENT}.js", ICONS_JS_PATH: "icons.js"}
 
 
-def _read_asset(name: str) -> bytes:
-    return Path(__file__).with_name(name).read_bytes()
-
-
 def _etag_matches(header: str | None, etag: str) -> bool:
-    if not header:
-        return False
-    return any(part.strip() in (etag, "*") for part in header.split(","))
+    return any(part.strip() in (etag, "*") for part in header.split(",")) if header else False
 
 
 class PanelAssetView(HomeAssistantView):
@@ -42,29 +36,26 @@ class PanelAssetView(HomeAssistantView):
     integration is loaded.
     """
 
-    url = f"/api/{DOMAIN}/panel/{{asset}}"
+    url = PANEL_JS_PATH
+    extra_urls = [ICONS_JS_PATH]  # noqa: RUF012 - read-only routing constant, never mutated
     name = f"api:{DOMAIN}:panel_asset"
     requires_auth = False
 
-    async def get(self, request: web.Request, asset: str) -> web.Response:
+    async def get(self, request: web.Request) -> web.Response:
         rt = runtime_of(request)
         name = ASSETS.get(request.path)
+        headers = {"Cache-Control": "no-cache"}
         if rt is None or name is None:
-            return web.Response(status=404, headers={"Cache-Control": "no-cache"})
+            return web.Response(status=404, headers=headers)
         try:
-            body = await rt.hass.async_add_executor_job(_read_asset, name)
+            body = await rt.hass.async_add_executor_job(Path(__file__).with_name(name).read_bytes)
         except OSError:
-            return web.Response(status=404, headers={"Cache-Control": "no-cache"})
+            return web.Response(status=404, headers=headers)
         etag = f'"{hashlib.sha256(body).hexdigest()[:16]}"'
-        headers = {"Cache-Control": "no-cache", "ETag": etag, "X-Content-Type-Options": "nosniff"}
+        headers |= {"ETag": etag, "X-Content-Type-Options": "nosniff"}
         if _etag_matches(request.headers.get("If-None-Match"), etag):
             return web.Response(status=304, headers=headers)
-        return web.Response(
-            body=body,
-            content_type="text/javascript",
-            charset="utf-8",
-            headers=headers,
-        )
+        return web.Response(body=body, content_type="text/javascript", charset="utf-8", headers=headers)
 
 
 async def async_register_panel(hass: HomeAssistant) -> None:

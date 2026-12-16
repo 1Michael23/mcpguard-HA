@@ -37,18 +37,12 @@ class EnabledSwitch(SwitchEntity, RestoreEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        last = await self.async_get_last_state()
-        if last is not None:
+        if (last := await self.async_get_last_state()) is not None:
             self._rt.set_enabled(last.state != STATE_OFF)
-        self.async_on_remove(self._listen())
+        listener = self.async_write_ha_state
+        self._rt.enabled_listeners.append(listener)
+        self.async_on_remove(lambda: self._rt.enabled_listeners.remove(listener))
         protect_own_entity(self.hass, self.entity_id)
-
-    def _listen(self) -> Any:
-        def changed() -> None:
-            self.async_write_ha_state()
-
-        self._rt.enabled_listeners.append(changed)
-        return lambda: self._rt.enabled_listeners.remove(changed)
 
     @property
     def is_on(self) -> bool:

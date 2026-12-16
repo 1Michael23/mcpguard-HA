@@ -56,7 +56,7 @@ class ModeSelect(SelectEntity, RestoreEntity):
         user_id = self._context.user_id if self._context else None
         if option == MODE_OPEN and option != self._rt.mode and user_id is not None:
             user = await self.hass.auth.async_get_user(user_id)
-            if user is None or not user.is_admin:
+            if not (user and user.is_admin):
                 raise ServiceValidationError(translation_domain=DOMAIN, translation_key="mode_open_admin")
         access.set_mode(self._rt, option, source="entity", user_id=user_id)
         self.async_write_ha_state()

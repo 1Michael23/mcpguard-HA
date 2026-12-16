@@ -6,6 +6,7 @@ the data outlives the process.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 import hashlib
 import secrets
@@ -86,28 +87,22 @@ class TokenStore:
     # ---- persistence ------------------------------------------------------------
 
     async def async_load(self) -> None:
-        data = await self._store.async_load() or {}
-        if not isinstance(data, dict):
-            data = {}
+        data = await self._store.async_load()
+        data = data if isinstance(data, dict) else {}
         connections: dict[str, Connection] = {}
         raw_connections = data.get("connections", [])
         if isinstance(raw_connections, list):
             for raw in raw_connections:
-                try:
+                with suppress(TypeError, KeyError):
                     conn = Connection(**raw)
-                except (TypeError, KeyError):
-                    continue
-                connections[conn.id] = conn
+                    connections[conn.id] = conn
         tokens: dict[str, TokenRecord] = {}
         raw_tokens = data.get("tokens", {})
         if isinstance(raw_tokens, dict):
             for digest, raw in raw_tokens.items():
-                if not isinstance(digest, str) or not isinstance(raw, dict):
-                    continue
-                try:
-                    tokens[digest] = TokenRecord(**raw)
-                except (TypeError, KeyError):
-                    continue
+                if isinstance(digest, str) and isinstance(raw, dict):
+                    with suppress(TypeError, KeyError):
+                        tokens[digest] = TokenRecord(**raw)
         self.connections = connections
         self.tokens = tokens
         self._prune(time.time())
@@ -147,23 +142,19 @@ class TokenStore:
 
     # ---- lookup -----------------------------------------------------------------
 
-    def _find(self, value: str, kind: str) -> tuple[str, TokenRecord] | None:
+    def _find(self, value: str, kind: str) -> TokenRecord | None:
         # Lookup is by SHA-256 of a 256-bit secret, so a timing difference in the
         # dict lookup reveals nothing usable about any stored token (§7.7).
-        digest = token_hash(value)
-        rec = self.tokens.get(digest)
+        rec = self.tokens.get(token_hash(value))
         if rec is None or rec.kind != kind:
             return None
-        return digest, rec
+        return rec
 
     def authenticate(self, bearer: str) -> Connection | None:
         """Access or static token → live connection, else None."""
         kind = "static" if bearer.startswith(PREFIX_STATIC) else "access"
-        found = self._find(bearer, kind)
-        if found is None:
-            return None
-        _, rec = found
-        if rec.expired(time.time()) or rec.connection_id is None:
+        rec = self._find(bearer, kind)
+        if rec is None or rec.connection_id is None or rec.expired(time.time()):
             return None
         conn = self.connections.get(rec.connection_id)
         if conn is None or conn.revoked:
@@ -185,14 +176,11 @@ class TokenStore:
 
     def consume_code(self, code: str) -> dict[str, Any] | None:
         """Single use: the record is removed whether or not the exchange then succeeds."""
-        found = self._find(code, "code")
-        if found is None:
+        rec = self._find(code, "code")
+        if rec is None:
             return None
-        digest, rec = found
-        del self.tokens[digest]
-        if rec.expired(time.time()):
-            return None
-        return rec.extra
+        del self.tokens[token_hash(code)]
+        return None if rec.expired(time.time()) else rec.extra
 
     # ---- connections and tokens -------------------------------------------------
 
@@ -234,20 +222,17 @@ class TokenStore:
 
     def refresh_family(self, value: str) -> str | None:
         """Connection ID (refresh family) for a refresh token, without mutating it."""
-        found = self._find(value, "refresh")
-        if found is None:
-            return None
-        return found[1].connection_id
+        rec = self._find(value, "refresh")
+        return rec.connection_id if rec is not None else None
 
     async def refresh(self, value: str, client_id: str) -> tuple[Connection, Issued] | str:
         """Rotate. Returns the connection and new pair, or an error string.
 
         Reuse of an already-rotated refresh token revokes the whole connection (§7.7).
         """
-        found = self._find(value, "refresh")
-        if found is None:
+        rec = self._find(value, "refresh")
+        if rec is None:
             return "unknown"
-        _, rec = found
         conn = self.connections.get(rec.connection_id or "")
         if conn is None or conn.revoked or rec.expired(time.time()):
             return "unknown"
@@ -263,20 +248,18 @@ class TokenStore:
     def token_connection(self, value: str) -> Connection | None:
         """Connection owning an access, refresh or static token, without revoking."""
         for kind in ("access", "refresh", "static"):
-            if found := self._find(value, kind):
-                cid = found[1].connection_id
+            if rec := self._find(value, kind):
+                cid = rec.connection_id
                 return self.connections.get(cid) if cid else None
         return None
 
     async def revoke_token(self, value: str) -> bool:
         """RFC 7009: revoking an access, refresh or static token revokes its connection's grant."""
         for kind in ("access", "refresh", "static"):
-            if found := self._find(value, kind):
-                cid = found[1].connection_id
-                if cid and await self.revoke_connection(cid):
-                    conn = self.connections.get(cid)
-                    if conn is not None:
-                        self._fire_connection_event(conn, "revoked")
+            if rec := self._find(value, kind):
+                cid = rec.connection_id
+                if cid and (conn := self.connections.get(cid)) and await self.revoke_connection(cid):
+                    self._fire_connection_event(conn, "revoked")
                 return True
         return False
 

@@ -7,6 +7,7 @@ Every view is `requires_auth = False` and *returns* its 4xx responses: a raised
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import html
@@ -47,7 +48,7 @@ from ..const import (
 )
 from ..readfilter import sanitize_text
 from ..runtime import CimdEntry, Runtime
-from ..store import token_hash
+from ..store import Connection, token_hash
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -129,39 +130,16 @@ class _OAuthView(HomeAssistantView):
     async def _method_not_allowed(self, request: web.Request) -> web.Response:
         return web.Response(status=405, headers={**NO_STORE, "Allow": self.allowed_method})
 
-    async def post(self, request: web.Request) -> web.Response:
-        return await self._method_not_allowed(request)
-
-    async def put(self, request: web.Request) -> web.Response:
-        return await self._method_not_allowed(request)
-
-    async def patch(self, request: web.Request) -> web.Response:
-        return await self._method_not_allowed(request)
-
-    async def delete(self, request: web.Request) -> web.Response:
-        return await self._method_not_allowed(request)
-
-    async def head(self, request: web.Request) -> web.Response:
-        return await self._method_not_allowed(request)
-
-
-class _GetOAuthView(_OAuthView):
-    async def get(self, request: web.Request) -> web.Response:
-        return await self._method_not_allowed(request)
+    get = post = put = patch = delete = head = _method_not_allowed
 
 
 class _PostOAuthView(_OAuthView):
     allowed_method = "POST"
 
-    async def get(self, request: web.Request) -> web.Response:
-        return await self._method_not_allowed(request)
 
-
-class _JsonDocView(_GetOAuthView):
+class _JsonDocView(_OAuthView):
     cors_allowed = True
-
-    def document(self, rt: Runtime) -> dict[str, Any]:
-        raise NotImplementedError
+    document: Callable[[Runtime], dict[str, Any]]
 
     async def get(self, request: web.Request) -> web.Response:
         rt = runtime_of(request)
@@ -173,9 +151,7 @@ class _JsonDocView(_GetOAuthView):
 class PrmWellKnownView(_JsonDocView):
     url = PRM_WELL_KNOWN
     name = "api:mcpguard:prm"
-
-    def document(self, rt: Runtime) -> dict[str, Any]:
-        return prm_document(rt)
+    document = staticmethod(prm_document)
 
 
 class PrmFallbackView(_JsonDocView):
@@ -183,24 +159,24 @@ class PrmFallbackView(_JsonDocView):
 
     url = PRM_FALLBACK
     name = "api:mcpguard:prm_fallback"
-
-    def document(self, rt: Runtime) -> dict[str, Any]:
-        return prm_document(rt)
+    document = staticmethod(prm_document)
 
 
 class AsmView(_JsonDocView):
     url = ASM_WELL_KNOWN
     name = "api:mcpguard:asm"
-
-    def document(self, rt: Runtime) -> dict[str, Any]:
-        return asm_document(rt)
+    document = staticmethod(asm_document)
 
 
 # ---- redirect URIs (§7.5) ----------------------------------------------------------
 
 
+def _bad_text(value: str) -> bool:
+    return not isinstance(value, str) or not value or any(ch.isspace() or ord(ch) < 0x20 for ch in value)
+
+
 def _parse_loopback(uri: str) -> SplitResult | None:
-    if not isinstance(uri, str) or not uri or "#" in uri or any(ch.isspace() or ord(ch) < 0x20 for ch in uri):
+    if _bad_text(uri) or "#" in uri:
         return None
     try:
         p = urlsplit(uri)
@@ -214,13 +190,9 @@ def _parse_loopback(uri: str) -> SplitResult | None:
     return p
 
 
-def _is_loopback(uri: str) -> bool:
-    return _parse_loopback(uri) is not None
-
-
 def redirect_allowed(uri: str, listed: list[str]) -> bool:
     """Listed in the client's metadata (loopback: any port) and of an allowed shape."""
-    if not isinstance(uri, str) or not uri or "#" in uri:
+    if _bad_text(uri) or "#" in uri:
         return False
     if uri == CLAUDE_CALLBACK:
         return uri in listed
@@ -228,18 +200,14 @@ def redirect_allowed(uri: str, listed: list[str]) -> bool:
     if p is None:
         return False
     for allowed in listed:
-        if not isinstance(allowed, str):
-            continue
         a = _parse_loopback(allowed)
-        if a is None:
-            continue
-        if a.hostname == p.hostname and a.path == p.path and a.query == p.query:
+        if a is not None and a.hostname == p.hostname and a.path == p.path and a.query == p.query:
             return True  # RFC 8252 §7.3: the port is not compared
     return False
 
 
 def _valid_cimd_url(client_id: str) -> bool:
-    if not isinstance(client_id, str) or not client_id or any(ch.isspace() or ord(ch) < 0x20 for ch in client_id):
+    if _bad_text(client_id):
         return False
     try:
         p = urlsplit(client_id)
@@ -260,10 +228,7 @@ async def fetch_cimd(rt: Runtime, client_id: str) -> dict[str, Any] | None:
     session = async_get_clientsession(rt.hass)
     try:
         async with session.get(
-            client_id,
-            timeout=ClientTimeout(total=5),
-            allow_redirects=False,
-            headers={"Accept": "application/json"},
+            client_id, timeout=ClientTimeout(total=5), allow_redirects=False, headers={"Accept": "application/json"}
         ) as resp:
             if resp.status != 200:
                 _LOGGER.warning("Client metadata %s: HTTP %s", client_id, resp.status)
@@ -326,7 +291,7 @@ def prune_requests(rt: Runtime) -> None:
             del rt.requests[rid]
 
 
-class AuthorizeView(_GetOAuthView):
+class AuthorizeView(_OAuthView):
     url = AUTHORIZE
     name = "api:mcpguard:authorize"
 
@@ -337,11 +302,8 @@ class AuthorizeView(_GetOAuthView):
         q = request.query
 
         def fail(error: str, desc: str, status: int = 400) -> web.Response:
-            rt.audit.event(
-                "connection_request_rejected",
-                source_ip=client_ip(request),
-                detail={"reason": desc, "error": error, "client_id": q.get("client_id", "")[:200]},
-            )
+            detail = {"reason": desc, "error": error, "client_id": q.get("client_id", "")[:200]}
+            rt.audit.event("connection_request_rejected", source_ip=client_ip(request), detail=detail)
             return oauth_error(error, desc, status)
 
         # Nothing below redirects to the client until the redirect URI is validated,
@@ -448,12 +410,8 @@ class AuthorizeView(_GetOAuthView):
             _LOGGER.exception("Could not create connection request prompt")
             return fail("temporarily_unavailable", "Could not send the approval prompt.", 503)
         req.prompt_id = prompt.id
-        rt.audit.event(
-            "connection_requested",
-            client=name,
-            source_ip=client_ip(request),
-            detail={"request_id": req.id, "client_id": client_id, "profile": req.profile},
-        )
+        detail = {"request_id": req.id, "client_id": client_id, "profile": req.profile}
+        rt.audit.event("connection_requested", client=name, source_ip=client_ip(request), detail=detail)
 
         body = (
             f"<h1>Approve on your phone</h1><p><b>{html.escape(name)}</b> wants to connect to "
@@ -497,7 +455,7 @@ AUTHORIZE_SCRIPT = """
 """.replace("__STATUS__", AUTHORIZE_STATUS)
 
 
-class AuthorizeScriptView(_GetOAuthView):
+class AuthorizeScriptView(_OAuthView):
     url = AUTHORIZE_JS
     name = "api:mcpguard:authorize_js"
 
@@ -507,7 +465,7 @@ class AuthorizeScriptView(_GetOAuthView):
         return web.Response(text=AUTHORIZE_SCRIPT, content_type="application/javascript", headers=PAGE_HEADERS)
 
 
-class AuthorizeStatusView(_GetOAuthView):
+class AuthorizeStatusView(_OAuthView):
     url = AUTHORIZE_STATUS
     name = "api:mcpguard:authorize_status"
 
@@ -529,6 +487,10 @@ class AuthorizeStatusView(_GetOAuthView):
 
 
 # ---- token and revocation ------------------------------------------------------------
+
+
+def _audit_revoked(rt: Runtime, conn: Connection, detail: dict[str, Any]) -> None:
+    rt.audit.event("connection_revoked", connection_id=conn.id, client=conn.client_name, detail=detail)
 
 
 def pkce_ok(verifier: str, challenge: str) -> bool:
@@ -602,19 +564,12 @@ class TokenView(_PostOAuthView):
             if isinstance(result, str):
                 if result == "reuse":
                     reused = rt.store.connections.get(family) if family else None
+                    cid, cname = (reused.id, reused.client_name) if reused else (None, None)
                     rt.audit.event(
-                        "refresh_token_reuse",
-                        connection_id=reused.id if reused else None,
-                        client=reused.client_name if reused else None,
-                        detail={"client_id": client_id},
+                        "refresh_token_reuse", connection_id=cid, client=cname, detail={"client_id": client_id}
                     )
                     if reused is not None:
-                        rt.audit.event(
-                            "connection_revoked",
-                            connection_id=reused.id,
-                            client=reused.client_name,
-                            detail={"via": "refresh_reuse", "client_id": client_id},
-                        )
+                        _audit_revoked(rt, reused, {"via": "refresh_reuse", "client_id": client_id})
                     rt.notice(
                         "refresh_reuse",
                         "MCP Guard: connection revoked",
@@ -657,12 +612,7 @@ class RevokeView(_PostOAuthView):
             conn = rt.store.token_connection(value)
             was_live = conn is not None and not conn.revoked
             if await rt.store.revoke_token(value) and was_live and conn is not None:
-                rt.audit.event(
-                    "connection_revoked",
-                    connection_id=conn.id,
-                    client=conn.client_name,
-                    detail={"via": "oauth_revoke"},
-                )
+                _audit_revoked(rt, conn, {"via": "oauth_revoke"})
         return web.Response(status=200, headers=NO_STORE)  # RFC 7009: always 200
 
 

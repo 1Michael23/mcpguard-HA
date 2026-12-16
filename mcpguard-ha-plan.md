@@ -73,7 +73,7 @@ The trade-off is no container isolation. The boundary that matters — no agent 
 | G3 | Risky actions run only after an unlocked-device tap on a prompt built from the exact call | Approval tests (§20.4) |
 | G4 | Setup in about five minutes with no YAML, no ports and no password typed into Claude | Timed setup on a fresh HA |
 | G5 | Every call audited; one switch cuts all access | Audit and kill-switch tests |
-| G6 | Small enough to audit and to throw away if HA ships real permissions | < 5,000 lines of Python excluding tests and panel |
+| G6 | Small enough to audit and to throw away if HA ships real permissions | < 6,000 non-blank, non-comment lines of Python excluding tests and panel (restated 2026-12-16 from 5,000 after the simplification pass; Decision 1, `STATUS.md`) |
 
 ### 2.2 Non-goals
 
@@ -248,13 +248,15 @@ Every `tools/call` passes the same pipeline:
 
 | Tab | Shows | Actions |
 |---|---|---|
-| Pending | Open proposals with the exact resolved call, requesting client, model's stated reason (labelled unverified), time left | Approve, Reject |
+| Pending (M4) | Open proposals with the exact resolved call, requesting client, model's stated reason (labelled unverified), time left | Approve, Reject |
 | Activity | Audit records, filterable by client, tool, decision, entity | Export JSON |
 | Profiles | Profile list with reach counts; per profile: parent, approval prompts, tools, and read/control allow/ask/deny rules by label, area, floor, integration, domain or entity; global limits and quiet hours. Edits are a draft with live impact (counts and change against the saved policy) | New (empty, inherit or copy), delete when unused, add/remove rule items with a searchable multi-select picker, Save/Discard |
 | Entities | Every entity for one profile (draft or saved) in a virtualised, sortable table: can see, can switch, why, AI labels; filters by search, access, area, floor, integration, domain and AI label | Bulk set or clear the AI role label, open more-info |
 | Config | The whole policy as YAML in HA's code editor | Check (errors with line and column, impact table), Save, Copy, Download |
 | Connections | Client, profile, created, last used, last IP (for hosted Claude clients this is Anthropic's egress, not the user) | Change profile, Revoke, Create static token |
 | Settings | Approvers, quiet hours, expiry, caps, rate limits | Opens options flow |
+
+Until M4 adds the Pending tab, connection requests and approval prompts are answered in the Connections tab (`/mcpguard/connections`); the Pending row above is the M4 target.
 
 ---
 
@@ -399,7 +401,7 @@ sequenceDiagram
 | Code words | 2 words from a fixed 256-word list (65,536 combinations), shown on page and phone |
 | Browser binding | `HttpOnly; Secure; SameSite=Lax` cookie with a random 128-bit value; status polling requires it |
 | Profile | Default from client allowlist; approver can change it later in the panel |
-| Fallback | Approve the request in the panel (Pending tab) |
+| Fallback | Approve the request in the panel (Connections tab; the M4 Pending tab once it exists) |
 
 ### 7.7 Tokens
 
@@ -673,11 +675,13 @@ Reads HA's system log, redacts per §12.4, and caps at 200 lines.
 |---|---|
 | `deny` | "Blocked by policy. Do not retry through other tools; explain this to the user." |
 | `pending` | "Waiting for approval on the owner's phone. Ask the user to check their phone, then call get_proposal." |
-| `locked` | "MCP Guard is locked for this client, so only some entities can be used. The owner can unlock it from their phone or in Home Assistant; tell the user and try again after they do." Added to **every** answer while the connection is locked (as `locked: true` and `notice`), whatever was asked, so it reveals nothing about which entities exist or whether a prompt was sent (§10.8) |
+| `locked` | "MCP Guard is locked for this client, so only some entities can be used. The owner can unlock it from their phone or in Home Assistant; tell the user and try again after they do." Added to **every completed tool answer** while the connection is locked (as `locked: true` and `notice`), whatever was asked, so it reveals nothing about which entities exist or whether a prompt was sent (§10.8) |
 | `quiet` | "The owner is unavailable (quiet mode); only some entities can be used now. Tell the user; do not retry." Replaces the old `quiet_hours` text for an ask in Quiet mode |
 | `disabled` | "MCP Guard is switched off by the owner." |
 | `rate_limited` | "Too many requests. Wait before trying again." |
 | `needs_approval` | "This action needs the owner's approval, which this version of MCP Guard cannot request yet. Explain this to the user; they can do it in Home Assistant themselves." (until M4) |
+
+The `locked` notice rides on completed tool answers only. Early-return errors — invalid arguments, the kill switch, rate limiting, internal errors — do not carry it, and that is intentional: those paths are lock-independent and reveal nothing about which entities exist, so the notice is not needed there and adding it would not change what an agent can infer.
 
 ---
 
@@ -830,7 +834,7 @@ Added after an agent made calls at 4:45 am that the owner had not asked for. Thr
 Rules:
 
 - **Anytime never widens policy.** The lock check comes after the invariant denials and before the profile rules (§10.6), so `AI never`, always-denied domains, profile rules and "control requires read" all still apply.
-- **Listing while locked is harmless.** Read tools see only the anytime entities the profile can see; everything else answers like a missing entity (P5, B30). Every answer while locked carries the same `locked` notice (§9.12) whatever was asked, and never says whether a prompt was sent, so neither the answer nor the notice is an existence oracle.
+- **Listing while locked is harmless.** Read tools see only the anytime entities the profile can see; everything else answers like a missing entity (P5, B30). Every completed tool answer while locked carries the same `locked` notice (§9.12) whatever was asked — argument and transport errors do not, see §9.12 — and never says whether a prompt was sent, so neither the answer nor the notice is an existence oracle.
 - **Prompts.** Locked mode only, only when the lock actually hid or blocked something in that call, at most one open prompt per connection, and a 30-minute cooldown after "Not now" or expiry. Static tokens never prompt (they are for unattended jobs); the panel can still unlock them.
 - **Unlock** lasts `approvals.unlock_hours` (default 2, 1–24) from the tap, for that connection only. Unlocks are held in memory, so a restart re-locks every connection, which is the safe direction. A policy save keeps them: open windows and cooldowns are stashed just before the save's reload and re-applied after it with their original end times (no window grows), dropping revoked connections and expired windows, and restoring nothing if the mode is Quiet. Keeping them loosens nothing, because an unlock only gets past the lock and the new policy applies at once. Only the reload a save starts picks the stash up (it is ignored after 30 s, and an unchanged save leaves none), so a reload from the integrations page or the options flow still re-locks. Audited once per save as `unlocks_kept`; the save bar lists who stays unlocked, with **Lock all**. The panel can unlock or lock a connection, or lock all.
 - **Entering Quiet** re-locks every connection and withdraws open unlock prompts.
@@ -1145,7 +1149,7 @@ All are labelled `AI never` automatically and are not exposed to voice assistant
 
 | Event | Data |
 |---|---|
-| `mcpguard_decision` | proposal ID, client, decision, entities (for user automations and logbook) |
+| `mcpguard_decision` | `record_id`, `time`, `connection_id`, `client`, `profile`, `tool`, `decision` (`allow`\|`deny`\|`ask`), `rule`, `outcome`, `proposal_id` (always `null` until M4), `entities` — fired for every tool-call decision record, including the `audit_unavailable` deny (for user automations and the future logbook); never includes arguments, details, IPs or secrets |
 | `mcpguard_connection` | connection ID, client, change (`created`, `revoked`) |
 
 ### 14.7 Repairs
@@ -1199,7 +1203,7 @@ Decisions and connection changes appear via `mcpguard_*` events with logbook des
 
 ### 15.2 Retention
 
-- HA `Store`: ring buffer of the latest 10,000 records (panel and WebSocket queries).
+- `.storage/mcpguard.audit`: append-only JSON lines, one record per line (panel and WebSocket queries read the latest 10,000). A record is appended when received and again with its final outcome; the last line per id wins on load. The file is compacted atomically to the current ring at 20,000 lines. Non-pre-action writes are debounced ≤ 2 s; pre-action records are appended and flushed before execution.
 - HA log: one JSON line per record at `INFO` on logger `custom_components.mcpguard.audit`, for shipping to an external log store (for example Grafana Alloy → VictoriaLogs).
 
 ### 15.3 Suggested external alerts
@@ -1214,15 +1218,15 @@ Decisions and connection changes appear via `mcpguard_*` events with logbook des
 
 ## 16. Storage
 
-All persistence uses HA's `Store` helper (JSON under `.storage/`), versioned with migrations.
+Persistence uses HA's `Store` helper (JSON under `.storage/`), versioned with migrations, except where a row below says it is kept in memory.
 
 | Store key | Contents | Notes |
 |---|---|---|
 | `mcpguard.connections` | Connections, access- and refresh-token hashes, refresh families, static tokens | No plaintext tokens; survive restart (§7.7) |
 | `mcpguard.requests` | Open connection requests | Pruned on expiry; kept in memory only, so cleared on restart or policy save |
-| `mcpguard.proposals` | Proposals, last 1,000 terminal ones | Survive restart |
-| `mcpguard.idempotency` | Keys → results, 10-minute TTL | Pruned every minute |
-| `mcpguard.audit` | Ring buffer, 10,000 records | Written with debounce ≤ 2 s; pre-action records flushed immediately |
+| `mcpguard.proposals` | Proposals, last 1,000 terminal ones | M4 design, not implemented yet: no proposals exist today (asks return `needs_approval`, §9.12); once M4 lands this Store survives restart |
+| `mcpguard.idempotency` | Idempotency keys → results, 10-minute TTL | Kept in memory only, capped at 1,000 entries, pruned on access (§9.6); cleared on restart or policy save |
+| `mcpguard.audit` | Last 10,000 records (ring buffer in memory) | Append-only JSON lines (not a HA `Store` envelope): a line on receipt and one on finish, last line per id wins on load; debounced ≤ 2 s, pre-action records appended and flushed immediately; compacted atomically at 20,000 lines |
 | `mcpguard.cimd_cache` | Fetched client metadata, 24 h TTL | Kept in memory only, so cleared on restart or policy save |
 
 Policy and settings live in the config entry's options.
@@ -1234,7 +1238,7 @@ Policy and settings live in the config entry's options.
 ### 17.1 HTTP
 
 - Views set `requires_auth = False` and perform their own MCP Guard token checks; HA session tokens are rejected on MCP endpoints.
-- **Every 401 is returned, never raised.** HA's ban middleware counts only a *raised* `HTTPUnauthorized` (including HA's translation of `homeassistant.exceptions.Unauthorized`). Returning `web.Response(status=401)` keeps failed MCP Guard auth out of HA's IP bans and "Login attempt failed" notifications, which would otherwise ban Claude's shared egress addresses. Verified in M0 (C6) with 20 unauthorized requests; enforced by a lint rule and test B27.
+- **Every 401 is returned, never raised.** HA's ban middleware counts only a *raised* `HTTPUnauthorized` (including HA's translation of `homeassistant.exceptions.Unauthorized`). Returning `web.Response(status=401)` keeps failed MCP Guard auth out of HA's IP bans and "Login attempt failed" notifications, which would otherwise ban Claude's shared egress addresses. Verified in M0 (C6) with 20 unauthorized requests; enforced by bypass case B27 and review (there is no lint rule for it).
 - `Cache-Control: no-store` on all OAuth and MCP responses.
 - Authorize page: strict CSP (`default-src 'self'; frame-ancestors 'none'`), no external assets, `X-Content-Type-Options: nosniff`.
 - `state` and PKCE `code_challenge` required; `plain` PKCE rejected.
@@ -1328,7 +1332,6 @@ mcpguard-ha/
 │   ├── panel/
 │   │   ├── __init__.py        # panel_custom registration + asset view
 │   │   └── mcpguard-panel.js  # built artifact
-│   ├── strings.json
 │   └── translations/en.json
 ├── frontend/                  # Lit + TypeScript panel source, Vite build
 │   ├── package.json
@@ -1339,7 +1342,7 @@ mcpguard-ha/
 │   ├── unit/
 │   ├── integration/           # pytest-homeassistant-custom-component
 │   ├── bypass/                # §20.3, black-box; tracks pending cases per milestone
-│   └── e2e/                   # manual checklists + scripted OAuth (to create)
+│   └── e2e/                   # manual checklists + scripted OAuth (planned; not created yet)
 ├── hacs.json
 ├── README.md
 ├── SECURITY.md
@@ -1353,6 +1356,7 @@ mcpguard-ha/
 {
   "domain": "mcpguard",
   "name": "MCP Guard",
+  "categories": ["security_safety", "ai_voice"],
   "codeowners": ["@1Michael23"],
   "config_flow": true,
   "single_config_entry": true,
@@ -1363,7 +1367,7 @@ mcpguard-ha/
   "integration_type": "service",
   "iot_class": "local_push",
   "requirements": [],
-  "version": "0.1.0"
+  "version": "0.1.1"
 }
 ```
 
@@ -1478,13 +1482,14 @@ Sizes are relative (S ≈ a few evenings, M ≈ a couple of weekends, L ≈ seve
 |---|---|---|---|
 | **M0 Spike** ✅ | S | Prove assumptions | **Done 2026-12-15** (`spike/README.md` §5). All criteria passed on HA 2026.12.2 with Nabu Casa and an iPhone. Carried forward: Android approval and receipts, non-approver tap (C8), Claude desktop, Claude Code through Nabu Casa |
 | **M1 Connect and read** 🟢 | L | Config flow (approvers, test prompt, presets, labels, URL); OAuth with phone consent, persisted tokens, PRM fallback; MCP endpoint; read tools; read filter; audit; panel v1 (Connections, Activity, Permissions); repairs, sensors, diagnostics | E2E steps 1–4 for reads from claude.ai and Claude Code via Nabu Casa; P1, P5, P6 tests pass; B27 passes. **Accepted 2026-12-15 on the real instance for reads from claude.ai and Claude Code** (`STATUS.md`). Restart survival (E2E step 4) and Claude desktop (Q11) are left for the next milestone test burst; C8 (Q10) deferred, still gating M4 |
-| **M2 Preview release** | S | README, LICENSE, SECURITY, CHANGELOG; `tests/bypass/` harness holding the existing B-cases; property-based normalisation tests; panel UX fixes for connecting clients, kill-switch status and activity (`STATUS.md` U1–U3); decisions on G6 and §16 | Read-only `0.1.0` installable from a custom repository; bypass cases relevant to M1 pass from `tests/bypass/` |
+| **M2 Preview release** | S | README, LICENSE, SECURITY, CHANGELOG; `tests/bypass/` harness holding the existing B-cases; property-based normalisation tests; panel UX fixes for connecting clients, kill-switch status and activity (`STATUS.md` U1–U3); decisions on G6 and §16 | Preview releases installable from a custom repository; bypass cases relevant to M1 pass from `tests/bypass/`. Note: the preview tags `0.1.0` and `0.1.1` were cut 2026-12-16 with the then-current code, which already included the M3 and M3.5 features, so they are not the read-only M2 build |
 | **M3 Allow-tier control** 🟡 | M | `control`, resolution and expansion (Q7), freezing, idempotency, control rate limits, system-user service calls | P2 tests; B4–B8, B10, B13 and B19 written first and passing. **Code complete 2026-12-15** (`STATUS.md`); real-instance check at the next test burst |
-| **M4 Ask tier** | L | Proposals, notifications, lifecycle, verification, panel Pending tab, quiet hours, batch | P3, P4 tests; B18; §20.4 passes on iOS and Android, including the non-approver tap (C8) |
+| **M3.5 Access modes (2026-12-16)** 🟡 | M | `select.mcpguard_mode` Open/Locked (default)/Quiet; the `AI anytime` label; per-connection unlock prompts (30-minute cooldown, never for static tokens); quiet hours as mode triggers; Open only by admin or automation; uniform locked notice | **Code complete and locally tested 2026-12-16** (`STATUS.md`); real-instance check outstanding |
+| **M4 Ask tier** | L | Proposals, notifications, lifecycle, verification, panel Pending tab, quiet hours, batch. (The 2026-12-16 simplification pass satisfied Decision 1's gate; G6 restated to < 6,000 code lines) | P3, P4 tests; B18; §20.4 passes on iOS and Android, including the non-approver tap (C8) |
 | **M5 Scripts and safety** | M | `run_script`, I7, options flow scripts allowlist, client mapping and policy import/export, external alert guidance | B11, B12 and B26 pass; the full bypass suite and E2E checklist pass |
 | **M6 Optional** | M | 2026-07-28 support (`server/discover`), in-chat elicitation, MCP Apps for the approval view (evaluate), static tokens UI polish, `get_logs`/log profile, Marketplace submission | Elicitation shown in claude.ai for confirm tier |
 
-**Reprioritisation (15 Dec 2026).** The original M2 was a standalone bypass suite. Most of its remaining cases exercise control, proposals and scripts, so it could not pass before M3–M5. Each bypass case now lands with the feature it attacks, written before that feature, and M2 became a small read-only preview release. Device checks that gate M4 (C8, Q9) moved forward into the M1 acceptance session. Repairs and diagnostics, once M5 scope, shipped in M1.
+**Reprioritisation (15 Dec 2026).** The original M2 was a standalone bypass suite. Most of its remaining cases exercise control, proposals and scripts, so it could not pass before M3–M5. Each bypass case now lands with the feature it attacks, written before that feature, and M2 became a small preview release (though the actual preview tags were cut later and shipped M3/M3.5 code, see the M2 row). Device checks that gate M4 (C8, Q9) moved forward into the M1 acceptance session. Repairs and diagnostics, once M5 scope, shipped in M1.
 
 ---
 

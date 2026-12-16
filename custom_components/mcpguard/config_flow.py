@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
-from urllib.parse import urlsplit
 
 import probatio as vol
 
@@ -24,6 +23,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import slugify
 
+from . import _valid_external_url
 from .approvals.broker import APPROVED, Broker, list_approvers
 from .const import (
     CONF_APPROVALS,
@@ -32,6 +32,9 @@ from .const import (
     CONF_PANEL_APPROVERS,
     DEFAULT_EXPIRY,
     DOMAIN,
+    LABEL_ASK,
+    LABEL_CONTROL,
+    LABEL_READ,
     MCP_PATH,
     NAME,
 )
@@ -51,9 +54,7 @@ def detect_external_url(hass: HomeAssistant) -> str | None:
             from homeassistant.components import cloud  # noqa: PLC0415
 
             urls = cloud.async_remote_ui_urls(hass) if hasattr(cloud, "async_remote_ui_urls") else []
-            if urls:
-                return str(urls[0])
-            return cloud.async_remote_ui_url(hass)
+            return str(urls[0]) if urls else cloud.async_remote_ui_url(hass)
         except Exception:  # noqa: BLE001 - not logged in, remote UI off, ...
             pass
     try:
@@ -62,30 +63,16 @@ def detect_external_url(hass: HomeAssistant) -> str | None:
         return None
 
 
-def _valid_external(url: str) -> bool:
-    try:
-        p = urlsplit(url)
-    except ValueError:
-        return False
-    return (
-        p.scheme == "https"
-        and bool(p.hostname)
-        and p.username is None
-        and p.password is None
-        and p.path in ("", "/")
-        and not p.query
-        and not p.fragment
-    )
-
-
 def _device_options(hass: HomeAssistant) -> list[SelectOptionDict]:
     out = []
     for entry in hass.config_entries.async_entries("mobile_app"):
-        if entry.disabled_by is not None or not entry.data.get("user_id"):
-            continue
         name = str(entry.data.get("device_name", entry.title))
         # Same lookup as the broker: a device that cannot receive notifications (e.g. a watch) cannot approve.
-        if not hass.services.has_service("notify", f"mobile_app_{slugify(name)}"):
+        if (
+            entry.disabled_by is not None
+            or not entry.data.get("user_id")
+            or not hass.services.has_service("notify", f"mobile_app_{slugify(name)}")
+        ):
             continue
         os_name = entry.data.get("os_name") or "?"
         out.append(SelectOptionDict(value=entry.entry_id, label=f"{name} ({os_name})"))
@@ -125,12 +112,12 @@ class McpGuardConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             url = str(user_input[CONF_EXTERNAL_URL]).strip().rstrip("/")
-            if _valid_external(url):
+            if _valid_external_url(url, reject_credentials=True):
                 self._data[CONF_EXTERNAL_URL] = url
                 return await self.async_step_approvers()
             errors[CONF_EXTERNAL_URL] = "invalid_url"
         detected = detect_external_url(self.hass)
-        if detected and not _valid_external(detected.strip().rstrip("/")):
+        if detected and not _valid_external_url(detected.strip().rstrip("/"), reject_credentials=True):
             detected = None
         submitted = str(user_input.get(CONF_EXTERNAL_URL, "")).strip() if user_input is not None else ""
         builtin = bool(self.hass.config_entries.async_entries("mcp_server"))
@@ -250,9 +237,9 @@ class McpGuardConfigFlow(ConfigFlow, domain=DOMAIN):
                 options=options,
                 description_placeholders={"url": self._data[CONF_EXTERNAL_URL] + MCP_PATH},
             )
-        reads = sum(1 for r in self._assignments.values() if r == "ai_read")
-        controls = sum(1 for r in self._assignments.values() if r == "ai_control")
-        asks = sum(1 for r in self._assignments.values() if r == "ai_ask")
+        reads = sum(1 for r in self._assignments.values() if r == LABEL_READ)
+        controls = sum(1 for r in self._assignments.values() if r == LABEL_CONTROL)
+        asks = sum(1 for r in self._assignments.values() if r == LABEL_ASK)
         return self.async_show_form(
             step_id="preview",
             data_schema=vol.Schema(
@@ -289,9 +276,9 @@ class McpGuardOptionsFlow(OptionsFlow):
             end = str(user_input.get("quiet_end") or "").strip()
             if not user_input.get(CONF_APPROVER_DEVICES):
                 errors[CONF_APPROVER_DEVICES] = "no_devices"
-            if start and not _hhmm_ok(start):
+            if start and not valid_hhmm(start):
                 errors["quiet_start"] = "invalid_quiet_hours"
-            elif end and not _hhmm_ok(end):
+            elif end and not valid_hhmm(end):
                 errors["quiet_end"] = "invalid_quiet_hours"
             elif bool(start) != bool(end):
                 errors["quiet_start" if start else "quiet_end"] = "invalid_quiet_hours"
@@ -312,19 +299,16 @@ class McpGuardOptionsFlow(OptionsFlow):
                 return self.async_create_entry(data=opts)
         submitted = user_input or {}
         qh = approvals.get("quiet_hours") or {}
-        approver_default = [
-            str(value)
-            for value in submitted.get(
+        approver_default = _filter_ids(
+            submitted.get(
                 CONF_APPROVER_DEVICES,
                 list_ids(self.hass, entry.data.get(CONF_APPROVER_DEVICES, [])),
-            )
-            if str(value) in device_ids
-        ]
-        panel_default = [
-            str(value)
-            for value in submitted.get(CONF_PANEL_APPROVERS, entry.data.get(CONF_PANEL_APPROVERS, []))
-            if str(value) in admin_ids
-        ]
+            ),
+            device_ids,
+        )
+        panel_default = _filter_ids(
+            submitted.get(CONF_PANEL_APPROVERS, entry.data.get(CONF_PANEL_APPROVERS, [])), admin_ids
+        )
         expiry_default = submitted.get("expiry_seconds", approvals.get("expiry_seconds", DEFAULT_EXPIRY))
         quiet_start_default = submitted.get("quiet_start", qh.get("start"))
         quiet_end_default = submitted.get("quiet_end", qh.get("end"))
@@ -383,10 +367,10 @@ def _preview_summary(assignments: dict[str, str]) -> str:
     return " · ".join(parts) or "nothing"
 
 
-def _hhmm_ok(value: str) -> bool:
-    return valid_hhmm(value)
-
-
 def list_ids(hass: HomeAssistant, entry_ids: list[str]) -> list[str]:
     """Drop approver devices whose mobile_app entry no longer exists."""
     return [a.entry_id for a in list_approvers(hass, entry_ids)]
+
+
+def _filter_ids(values: list[Any], valid: set[str]) -> list[str]:
+    return [str(value) for value in values if str(value) in valid]

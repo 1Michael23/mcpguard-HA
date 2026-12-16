@@ -36,17 +36,6 @@ class FactsBuilder:
                 return False
         return self.hass.states.get(entity_id) is not None
 
-    def area_id(self, entity_id: str) -> str | None:
-        entry = self.ents.async_get(entity_id)
-        if entry is None:
-            return None
-        area_id = entry.area_id
-        if not area_id and entry.device_id and (dev := self.devs.async_get(entry.device_id)):
-            area_id = dev.area_id
-        if area_id and self.areas.async_get_area(area_id) is not None:
-            return area_id
-        return None
-
     def _device_label_ids(self, device_id: str) -> set[str]:
         """Labels of a device and its parent devices (HA label targeting includes child devices)."""
         labels: set[str] = set()
@@ -63,34 +52,33 @@ class FactsBuilder:
 
     def facts(self, entity_id: str) -> EntityFacts:
         entry = self.ents.async_get(entity_id)
-        labels: set[str] = set()
-        own = False
-        if entry is not None:
-            labels |= entry.labels
-            own = entry.platform == DOMAIN
-            if entry.device_id:
-                labels |= self._device_label_ids(entry.device_id)
-        area_id = self.area_id(entity_id)
+        platform = entry.platform if entry is not None else None
+        device_id = entry.device_id if entry is not None else None
+        labels: set[str] = set(entry.labels) if entry is not None else set()
+        if device_id:
+            labels |= self._device_label_ids(device_id)
+        area_id: str | None = entry.area_id if entry is not None else None
+        if not area_id and device_id and (dev := self.devs.async_get(device_id)):
+            area_id = dev.area_id
+        area = self.areas.async_get_area(area_id) if area_id else None
+        if area is None:
+            area_id = None
         floor_id = None
-        if area_id and (area := self.areas.async_get_area(area_id)):
+        if area is not None:
             labels |= area.labels
             if area.floor_id and self.floors.async_get_floor(area.floor_id) is not None:
                 floor_id = area.floor_id
         # Stale label IDs left on entities/devices/areas never grant access.
         labels = {label_id for label_id in labels if self.labels.async_get_label(label_id) is not None}
 
-        device_classes: list[str] = []
-        if entry is not None:
-            for value in (entry.device_class, entry.original_device_class):
-                if isinstance(value, str):
-                    device_classes.append(value)
-        if (state := self.hass.states.get(entity_id)) is not None:
-            dc = state.attributes.get("device_class")
-            if isinstance(dc, str):
-                device_classes.append(dc)
-        device_class = next((dc for dc in device_classes if dc in DENIED_COVER_CLASSES), None)
-        if device_class is None and device_classes:
-            device_class = device_classes[0]
+        state = self.hass.states.get(entity_id)
+        state_class = state.attributes.get("device_class") if state is not None else None
+        values = (*((entry.device_class, entry.original_device_class) if entry is not None else ()), state_class)
+        device_classes = [value for value in values if isinstance(value, str)]
+        device_class = next(
+            (dc for dc in device_classes if dc in DENIED_COVER_CLASSES),
+            device_classes[0] if device_classes else None,
+        )
 
         return EntityFacts(
             entity_id=entity_id,
@@ -98,6 +86,6 @@ class FactsBuilder:
             area_id=area_id,
             floor_id=floor_id,
             device_class=device_class,
-            own=own,
-            platform=entry.platform if entry is not None else None,
+            own=platform == DOMAIN,
+            platform=platform,
         )

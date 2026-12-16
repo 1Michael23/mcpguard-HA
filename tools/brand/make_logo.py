@@ -4,10 +4,10 @@ The logo is the Material Design Icons `shield` with `hub` scaled into it (Pictog
 Apache-2.0; see the README's Credits). The PNGs show a white hub on the blue shield; the icon
 set needs one single-colour path, so there the hub is cut out of the shield.
 
-Run from the repository root (needs ImageMagick's `magick`):
+Run from the repository root inside the dev shell (provides `magick`, `fontTools` and
+`pathops` from the pinned nixpkgs):
 
-    nix-shell -p 'python3.withPackages (p: [ p.fonttools p.skia-pathops ])' imagemagick \
-      --run 'python tools/brand/make_logo.py'
+    nix-shell --run 'python tools/brand/make_logo.py'
 """
 
 from __future__ import annotations

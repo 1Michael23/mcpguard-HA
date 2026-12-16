@@ -17,32 +17,18 @@ from .runtime import Runtime
 SENSITIVE_KEYS = frozenset(
     {
         "authorization",
-        "binding_hash",
         "client_ip",
         "code_challenge",
-        "code_hash",
         "code_verifier",
         "cookie",
         "ip",
         "ip_address",
         "last_ip",
-        "nonce",
-        "nonce_hash",
-        "password",
         "remote",
         "remote_addr",
         "remote_ip",
-        "secret",
-        "secret_hash",
         "source_ip",
-        "token",
-        "token_hash",
-        "token_hashes",
-        "tokens",
         "words",
-        "access_token",
-        "refresh_token",
-        "static_token",
     }
 )
 ENTITY_KEYS = frozenset(
@@ -56,7 +42,9 @@ ENTITY_KEYS = frozenset(
         "resolved_entities",
     }
 )
+# Keys containing these parts are redacted too (e.g. access_token, binding_hash, nonce, secret).
 SENSITIVE_PARTS = ("token", "nonce", "secret", "password", "hash")
+REDACT_KEYS = SENSITIVE_KEYS | ENTITY_KEYS | {"args", "ha_result"}
 TOKEN_VALUE = re.compile(r"mcpg_[a-z]{2}_[A-Za-z0-9_-]+")
 ENTITY_VALUE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
 HEX_HASH = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -67,12 +55,7 @@ def _redact(value: Any, *, key: str | None = None) -> Any:
         lowered = key.lower()
         if lowered == "tokens" and isinstance(value, Mapping) and all(isinstance(item, int) for item in value.values()):
             return {str(k): v for k, v in value.items()}
-        if (
-            lowered in SENSITIVE_KEYS
-            or lowered in ENTITY_KEYS
-            or any(part in lowered for part in SENSITIVE_PARTS)
-            or lowered in ("args", "ha_result")
-        ):
+        if lowered in REDACT_KEYS or any(part in lowered for part in SENSITIVE_PARTS):
             return REDACTED
     if isinstance(value, str):
         if TOKEN_VALUE.search(value) or ENTITY_VALUE.fullmatch(value) or HEX_HASH.fullmatch(value):

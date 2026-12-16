@@ -188,14 +188,15 @@ async def test_sensors_track_pending_decisions_and_calls(
     assert calls.attributes["by_decision"] == {"allow": 1, "deny": 1}
     assert hass.states.get("sensor.mcpguard_last_decision").state == "deny"
 
-    hass.bus.async_fire(
-        f"{DOMAIN}_decision",
-        {"proposal_id": "p_test", "client": "Claude", "decision": "approved", "entities": ["switch.x"]},
-    )
+    # The sensor follows the audit log, so another allowed call flips it back.
+    await call(client, tokens["access_token"], "get_state", {"entity_ids": ["light.missing"]})
     await hass.async_block_till_done()
+    calls = hass.states.get("sensor.mcpguard_calls_today")
+    assert calls.state == "3"
+    assert calls.attributes["by_decision"] == {"allow": 2, "deny": 1}
     last = hass.states.get("sensor.mcpguard_last_decision")
-    assert last.state == "approved"
-    assert last.attributes["proposal_id"] == "p_test"
+    assert last.state == "allow"
+    assert last.attributes["proposal_id"] is None
 
     # A test prompt is not a pending proposal; an open proposal is.
     rt = hass.data[DOMAIN]

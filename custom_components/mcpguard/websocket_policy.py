@@ -38,7 +38,7 @@ from .policy.engine import CONTROL, READ, Policy, Tier, deny_reason, entity_tier
 from .policy.schema import TOOLS_ALL, PolicyError, parse_policy
 from .readfilter import sanitize_text
 from .runtime import Runtime
-from .websocket import _rt, integration_name
+from .websocket import WsCall, WsError, integration_name, ws_command
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,8 +84,7 @@ def parse_yaml(text: str) -> dict[str, Any]:
     except yaml.YAMLError as err:
         mark = getattr(err, "problem_mark", None)
         where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
-        problem = getattr(err, "problem", None) or "invalid YAML"
-        raise PolicyError(f"YAML error{where}: {problem}") from err
+        raise PolicyError(f"YAML error{where}: {getattr(err, 'problem', None) or 'invalid YAML'}") from err
     if data is None:
         data = {}
     if not isinstance(data, dict):
@@ -96,7 +95,8 @@ def parse_yaml(text: str) -> dict[str, Any]:
 
 def _fix_times(data: dict[str, Any]) -> None:
     """YAML 1.1 reads an unquoted 22:30 as the number 1350; quiet hours mean HH:MM."""
-    quiet = (data.get(CONF_APPROVALS) or {}).get("quiet_hours") if isinstance(data.get(CONF_APPROVALS), dict) else None
+    approvals = data.get(CONF_APPROVALS)
+    quiet = approvals.get("quiet_hours") if isinstance(approvals, dict) else None
     if isinstance(quiet, dict):
         for key in ("start", "end"):
             value = quiet.get(key)
@@ -152,13 +152,10 @@ def _impact(hass: HomeAssistant, policy: Policy) -> dict[str, dict[str, int]]:
     for name, profile in policy.profiles.items():
         counts = {"read": 0, "allow": 0, "ask": 0}
         for f in facts:
-            if entity_tier(policy, profile, READ, f)[0] is not Tier.DENY:
-                counts["read"] += 1
+            counts["read"] += entity_tier(policy, profile, READ, f)[0] is not Tier.DENY
             tier = entity_tier(policy, profile, CONTROL, f)[0]
-            if tier is Tier.ALLOW:
-                counts["allow"] += 1
-            elif tier is Tier.ASK and profile.ask_tier:
-                counts["ask"] += 1
+            counts["allow"] += tier is Tier.ALLOW
+            counts["ask"] += tier is Tier.ASK and bool(profile.ask_tier)
         out[name] = counts
     return out
 
@@ -188,14 +185,16 @@ def _choices(hass: HomeAssistant, fb: FactsBuilder) -> dict[str, list[dict[str, 
         "integrations": {p: integration_name(hass, p) for p in counts["integrations"]},
         "domains": {},
     }
-    out: dict[str, list[dict[str, Any]]] = {}
-    for kind, known in names.items():
-        keys = set(known) | set(counts[kind])
-        rows = [
-            {"value": v, "label": sanitize_text(known.get(v, v), 64), "count": counts[kind].get(v, 0)} for v in keys
-        ]
-        out[kind] = sorted(rows, key=lambda r: (-r["count"], r["label"].casefold()))
-    return out
+    return {
+        kind: sorted(
+            (
+                {"value": v, "label": sanitize_text(known.get(v, v), 64), "count": counts[kind].get(v, 0)}
+                for v in {*known, *counts[kind]}
+            ),
+            key=lambda r: (-r["count"], r["label"].casefold()),
+        )
+        for kind, known in names.items()
+    }
 
 
 def _policy_from(rt: Runtime, draft: dict[str, Any] | None) -> Policy:
@@ -209,49 +208,41 @@ def _policy_from(rt: Runtime, draft: dict[str, Any] | None) -> Policy:
 # ---- commands -------------------------------------------------------------------------------
 
 
-@websocket_api.require_admin
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/policy/get"})
-@callback
-def ws_policy_get(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    if (rt := _rt(hass, connection, msg["id"])) is None:
-        return
+@ws_command("policy/get")
+def ws_policy_get(ctx: WsCall) -> None:
     from .mcp.tools import TOOLS  # noqa: PLC0415 - tools import the runtime; keep startup order simple
 
-    policy = stored_policy(rt)
-    fb = FactsBuilder(hass)
-    connection.send_result(
-        msg["id"],
+    policy = stored_policy(ctx.rt)
+    ctx.send(
         {
             "policy": policy,
             "yaml": dump_yaml(policy),
-            "valid": rt.policy is not None,
-            "error": rt.policy_error,
-            "labels": dict(rt.entry.options.get(CONF_LABELS, {})),
+            "valid": ctx.rt.policy is not None,
+            "error": ctx.rt.policy_error,
+            "labels": dict(ctx.rt.entry.options.get(CONF_LABELS, {})),
             "tools": [{"name": t, "available": t in TOOLS} for t in sorted(TOOLS_ALL)],
-            "usage": _usage(rt),
-            "impact": _impact(hass, rt.policy) if rt.policy else {},
-            "choices": _choices(hass, fb),
-        },
+            "usage": _usage(ctx.rt),
+            "impact": _impact(ctx.hass, ctx.rt.policy) if ctx.rt.policy else {},
+            "choices": _choices(ctx.hass, FactsBuilder(ctx.hass)),
+        }
     )
 
 
-@websocket_api.require_admin
-@websocket_api.websocket_command(
+@ws_command(
+    "policy/save",
     {
-        vol.Required("type"): f"{DOMAIN}/policy/save",
         vol.Exclusive("policy", "source"): dict,
         vol.Exclusive("yaml", "source"): str,
         vol.Optional("validate_only", default=False): bool,
-    }
+    },
+    async_=True,
 )
-@websocket_api.async_response
-async def ws_policy_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+async def ws_policy_save(ctx: WsCall) -> None:
     """Validate (and unless `validate_only`, save) a whole policy from the builder or from YAML.
 
     Problems come back as `{"valid": false, "errors": [...]}` so the panel can list them all.
     """
-    if (rt := _rt(hass, connection, msg["id"])) is None:
-        return
+    msg = ctx.msg
     source = "yaml" if "yaml" in msg else "builder"
     try:
         if "yaml" in msg:
@@ -260,21 +251,21 @@ async def ws_policy_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
             draft = msg["policy"]
         else:
             raise PolicyError("send policy or yaml")
-        options = _candidate(rt, draft)
+        options = _candidate(ctx.rt, draft)
         policy = parse_policy(options)
     except PolicyError as err:
-        connection.send_result(msg["id"], {"valid": False, "errors": [sanitize_text(str(err), 400)]})
+        ctx.send({"valid": False, "errors": [sanitize_text(str(err), 400)]})
         return
-    if errors := _stranded(rt, policy):
-        connection.send_result(msg["id"], {"valid": False, "errors": errors})
+    if errors := _stranded(ctx.rt, policy):
+        ctx.send({"valid": False, "errors": errors})
         return
-    result = {"valid": True, "policy": draft, "yaml": dump_yaml(draft), "impact": _impact(hass, policy)}
+    result = {"valid": True, "policy": draft, "yaml": dump_yaml(draft), "impact": _impact(ctx.hass, policy)}
     if msg["validate_only"]:
-        connection.send_result(msg["id"], result)
+        ctx.send(result)
         return
-    user = connection.user
+    user = ctx.user
     try:
-        rec = await rt.audit.begin(
+        rec = await ctx.rt.audit.begin(
             AuditRecord(
                 event="policy_changed",
                 approver=sanitize_text(user.name or user.id, 64),
@@ -284,51 +275,44 @@ async def ws_policy_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
             flush=True,
         )
     except Exception:  # noqa: BLE001 - a policy change must be on record before it applies
-        connection.send_error(msg["id"], "audit_unavailable", "audit storage is unavailable")
-        return
-    rt.audit.finish(rec)
+        raise WsError("audit_unavailable", "audit storage is unavailable") from None
+    ctx.rt.audit.finish(rec)
     # Saving options reloads the entry, which rebuilds the policy from them. Unlocks cross that
     # reload (§10.8); an unchanged save starts no reload, so nothing is left behind for a later one.
-    access.stash_unlocks(rt)
-    if not hass.config_entries.async_update_entry(rt.entry, options=options):
-        access.drop_stash(rt)
-    connection.send_result(msg["id"], {**result, "saved": True})
+    access.stash_unlocks(ctx.rt)
+    if not ctx.hass.config_entries.async_update_entry(ctx.rt.entry, options=options):
+        access.drop_stash(ctx.rt)
+    ctx.send({**result, "saved": True})
 
 
-@websocket_api.require_admin
-@websocket_api.websocket_command(
+@ws_command(
+    "policy/entities",
     {
-        vol.Required("type"): f"{DOMAIN}/policy/entities",
         vol.Required("profile"): str,
         vol.Optional("policy"): dict,  # an unsaved draft to evaluate instead of the live policy
-    }
+    },
 )
-@callback
-def ws_policy_entities(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+def ws_policy_entities(ctx: WsCall) -> None:
     """Every entity with this profile's read and control tier and the rule behind it.
 
     Columnar to stay small with thousands of entities. Admin panel only: agents never get counts
     or reasons for what they cannot see (P5).
     """
-    if (rt := _rt(hass, connection, msg["id"])) is None:
-        return
     try:
-        policy = _policy_from(rt, msg.get("policy"))
+        policy = _policy_from(ctx.rt, ctx.msg.get("policy"))
     except PolicyError as err:
-        connection.send_error(msg["id"], "invalid_policy", sanitize_text(str(err), 400))
-        return
-    profile = policy.profiles.get(msg["profile"])
+        raise WsError("invalid_policy", sanitize_text(str(err), 400)) from None
+    profile = policy.profiles.get(ctx.msg["profile"])
     if profile is None:
-        connection.send_error(msg["id"], "invalid_profile", "unknown profile")
-        return
-    fb = FactsBuilder(hass)
-    roles = {label_id: role for role, label_id in rt.entry.options.get(CONF_LABELS, {}).items()}
-    anytime = rt.entry.options.get(CONF_LABELS, {}).get(LABEL_ANYTIME)
+        raise WsError("invalid_profile", "unknown profile")
+    fb = FactsBuilder(ctx.hass)
+    roles = {label_id: role for role, label_id in ctx.rt.entry.options.get(CONF_LABELS, {}).items()}
+    anytime = ctx.rt.entry.options.get(CONF_LABELS, {}).get(LABEL_ANYTIME)
     rows: list[list[Any]] = []
     hidden: dict[str, int] = {}
     areas: dict[str, list[str | None]] = {}
     platforms: set[str] = set()
-    for state in hass.states.async_all():
+    for state in ctx.hass.states.async_all():
         eid = state.entity_id
         if not fb.usable(eid):
             hidden["ha_hidden"] = hidden.get("ha_hidden", 0) + 1
@@ -360,8 +344,7 @@ def ws_policy_entities(hass: HomeAssistant, connection: websocket_api.ActiveConn
             ]
         )
     rows.sort(key=lambda r: r[0])
-    connection.send_result(
-        msg["id"],
+    ctx.send(
         {
             "profile": profile.name,
             "columns": [
@@ -380,46 +363,41 @@ def ws_policy_entities(hass: HomeAssistant, connection: websocket_api.ActiveConn
             "hidden": hidden,
             "areas": areas,
             "floors": {f.floor_id: sanitize_text(f.name, 64) for f in fb.floors.async_list_floors()},
-            "integrations": {p: integration_name(hass, p) for p in sorted(platforms)},
-        },
+            "integrations": {p: integration_name(ctx.hass, p) for p in sorted(platforms)},
+        }
     )
 
 
-@websocket_api.require_admin
-@websocket_api.websocket_command(
+@ws_command(
+    "labels/apply",
     {
-        vol.Required("type"): f"{DOMAIN}/labels/apply",
         vol.Required("entity_ids"): vol.All([vol.All(str, vol.Length(max=255))], vol.Length(min=1, max=MAX_BULK)),
         vol.Optional("role"): vol.Any(None, vol.In(LABEL_ROLES)),
         vol.Optional("anytime"): bool,
-    }
+    },
+    async_=True,
 )
-@websocket_api.async_response
-async def ws_labels_apply(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+async def ws_labels_apply(ctx: WsCall) -> None:
     """Set entities' AI role (exactly one, or none) and/or their AI anytime label, keeping other labels.
 
     `role` (when given) replaces the AI role label; `anytime` (when given) adds or removes AI anytime,
     which is orthogonal to the role (§10.8). This edits HA's entity registry directly, like the
     Entities page would. Entities without a registry entry cannot carry labels and are skipped.
     """
-    if (rt := _rt(hass, connection, msg["id"])) is None:
-        return
+    msg = ctx.msg
     if "role" not in msg and "anytime" not in msg:
-        connection.send_error(msg["id"], "invalid_format", "give role, anytime or both")
-        return
-    label_ids: dict[str, str] = dict(rt.entry.options.get(CONF_LABELS, {}))
-    labels = lr.async_get(hass)
+        raise WsError("invalid_format", "give role, anytime or both")
+    label_ids: dict[str, str] = dict(ctx.rt.entry.options.get(CONF_LABELS, {}))
+    labels = lr.async_get(ctx.hass)
     managed = {label_ids[r] for r in LABEL_ROLES if r in label_ids and labels.async_get_label(label_ids[r])}
     role = msg.get("role")
     target = label_ids.get(role) if role else None
     if role and (target is None or target not in managed):
-        connection.send_error(msg["id"], "missing_label", "the AI label for this role no longer exists")
-        return
+        raise WsError("missing_label", "the AI label for this role no longer exists")
     anytime = label_ids.get(LABEL_ANYTIME)
     if "anytime" in msg and (anytime is None or labels.async_get_label(anytime) is None):
-        connection.send_error(msg["id"], "missing_label", "the AI anytime label no longer exists")
-        return
-    reg = er.async_get(hass)
+        raise WsError("missing_label", "the AI anytime label no longer exists")
+    reg = er.async_get(ctx.hass)
     changed, skipped = [], 0
     for eid in dict.fromkeys(msg["entity_ids"]):
         entry = reg.async_get(eid)
@@ -434,11 +412,11 @@ async def ws_labels_apply(hass: HomeAssistant, connection: websocket_api.ActiveC
         if new != set(entry.labels):
             reg.async_update_entity(eid, labels=new)
             changed.append(eid)
-    user = connection.user
-    rt.audit.event(
+    user = ctx.user
+    ctx.rt.audit.event(
         "labels_changed",
         approver=sanitize_text(user.name or user.id, 64),
         resolved_entities=changed[:200],
         detail={"role": role, "anytime": msg.get("anytime"), "changed": len(changed), "skipped": skipped},
     )
-    connection.send_result(msg["id"], {"changed": len(changed), "skipped": skipped})
+    ctx.send({"changed": len(changed), "skipped": skipped})

@@ -63,8 +63,7 @@ def set_mode(rt: Runtime, mode: str, *, source: str, user_id: str | None = None)
                 rt.broker.cancel(prompt_id)
         rt.unlock_prompts.clear()
     rt.audit.event("mode_changed", detail={"from": old, "to": mode, "source": source, "user_id": user_id})
-    for listener in list(rt.mode_listeners):
-        listener()
+    _changed(rt)
 
 
 def _client(rt: Runtime, conn_id: str | None) -> str | None:
@@ -118,10 +117,9 @@ def request_unlock(rt: Runtime, conn: Connection, tool: str) -> None:
     now = time.monotonic()
     if rt.unlock_cooldown.get(conn.id, 0) > now:
         return
-    if (pid := rt.unlock_prompts.get(conn.id)) is not None:
-        prompt = rt.broker.prompts.get(pid)
-        if pid == "" or (prompt is not None and prompt.open):
-            return
+    pid = rt.unlock_prompts.get(conn.id)
+    if pid == "" or (pid is not None and (prompt := rt.broker.prompts.get(pid)) is not None and prompt.open):
+        return
     rt.unlock_prompts[conn.id] = ""  # claimed before the first await: concurrent calls send nothing
     rt.hass.async_create_task(_send_prompt(rt, conn, tool), eager_start=True)
 
@@ -167,7 +165,6 @@ async def _send_prompt(rt: Runtime, conn: Connection, tool: str) -> None:
     rt.audit.event("unlock_requested", connection_id=conn.id, client=conn.client_name, detail={"tool": tool})
 
 
-@callback
 @callback
 def stash_unlocks(rt: Runtime) -> None:
     """Keep open unlock windows and cooldowns for the reload a policy save is about to start.

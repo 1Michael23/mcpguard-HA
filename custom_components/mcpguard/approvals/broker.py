@@ -115,24 +115,15 @@ def list_approvers(hass: HomeAssistant, entry_ids: list[str]) -> list[Approver]:
     wanted = set(entry_ids)
     out = []
     for entry in hass.config_entries.async_entries("mobile_app"):
-        if entry.entry_id not in wanted:
+        user_id = entry.data.get("user_id")
+        name = entry.data.get("device_name")
+        if entry.entry_id not in wanted or not isinstance(user_id, str) or not user_id:
             continue
-        raw_user_id = entry.data.get("user_id")
-        raw_name = entry.data.get("device_name")
-        if not isinstance(raw_user_id, str) or not raw_user_id:
-            continue
-        if not isinstance(raw_name, str) or not raw_name:
+        if not isinstance(name, str) or not name:
             continue
         raw_os = entry.data.get("os_name")
-        out.append(
-            Approver(
-                entry_id=entry.entry_id,
-                device_name=raw_name,
-                notify_service=f"mobile_app_{slugify(raw_name)}",
-                user_id=raw_user_id,
-                os_name=raw_os if isinstance(raw_os, str) else None,
-            )
-        )
+        os_name = raw_os if isinstance(raw_os, str) else None
+        out.append(Approver(entry.entry_id, name, f"mobile_app_{slugify(name)}", user_id, os_name))
     return out
 
 
@@ -165,7 +156,10 @@ class Broker:
         return list_approvers(self.hass, self.approver_entry_ids)
 
     def approver_user_ids(self) -> set[str]:
-        return {a.user_id for a in self.approvers() if a.user_id}
+        return {a.user_id for a in self.approvers()}
+
+    def _device_for(self, user_id: str | None) -> str | None:
+        return next((a.device_name for a in self.approvers() if a.user_id == user_id), None)
 
     # ---- lifecycle ----------------------------------------------------------------
 
@@ -180,17 +174,23 @@ class Broker:
     @callback
     def async_stop(self) -> None:
         self._stopped = True
-        for unsub in self._unsubs:
-            unsub()
-        self._unsubs.clear()
-        for cancel in self._clear_timers:
+        for cancel in [*self._unsubs, *self._clear_timers]:
             cancel()
+        self._unsubs.clear()
         self._clear_timers.clear()
         for prompt in self.prompts.values():
-            for cancel in prompt._timers:
-                cancel()
-            prompt._timers.clear()
+            self._cancel_timers(prompt)
             persistent_notification.async_dismiss(self.hass, f"{DOMAIN}_{prompt.id}")
+
+    @staticmethod
+    def _cancel_timers(prompt: Prompt) -> None:
+        for cancel in prompt._timers:
+            cancel()
+        prompt._timers.clear()
+
+    def _open_prompt(self, prompt_id: str) -> Prompt | None:
+        prompt = self.prompts.get(prompt_id)
+        return prompt if prompt is not None and prompt.open else None
 
     @callback
     def subscribe(self, listener: Callable[[Prompt], None]) -> CALLBACK_TYPE:
@@ -227,12 +227,12 @@ class Broker:
             raise RuntimeError("the approval broker is stopped")
         nonce = base64.b32encode(secrets.token_bytes(16)).decode().rstrip("=")
         prompt = Prompt(
-            id="p_" + secrets.token_urlsafe(9),
-            kind=kind,
-            title=title,
-            message=message,
-            nonce_hash=_hash(nonce),
-            details_uri=details_uri,
+            "p_" + secrets.token_urlsafe(9),
+            kind,
+            title,
+            message,
+            _hash(nonce),
+            details_uri,
             expires_at=time.monotonic() + ttl,
             on_decided=on_decided,
             **(texts or {}),
@@ -304,9 +304,7 @@ class Broker:
         prompt.decided_by = user_id
         prompt.decided_via = via
         prompt.decided_device = device
-        for cancel in prompt._timers:
-            cancel()
-        prompt._timers.clear()
+        self._cancel_timers(prompt)
         persistent_notification.async_dismiss(self.hass, f"{DOMAIN}_{prompt.id}")
         if prompt.on_decided:
             try:
@@ -314,19 +312,14 @@ class Broker:
             except Exception:
                 _LOGGER.exception("Decision handler failed for %s", prompt.id)
         self._changed(prompt)
-        if state == APPROVED and prompt.approved_text:
-            text = prompt.approved_text
-        elif state == APPROVED:
-            text = f"Approved on {device}, done" if device else "Approved, done"
-        elif state == REJECTED:
-            text = prompt.rejected_text
-        elif state == EXPIRED:
-            text = "Expired, nothing done"
-        elif state == VOID:
-            text = "Changed before running, nothing done"
-        else:
-            text = prompt.cancelled_text
-        self.hass.async_create_task(self._replace(prompt, text), eager_start=False)
+        texts = {
+            APPROVED: prompt.approved_text or (f"Approved on {device}, done" if device else "Approved, done"),
+            REJECTED: prompt.rejected_text,
+            EXPIRED: "Expired, nothing done",
+            VOID: "Changed before running, nothing done",
+            CANCELLED: prompt.cancelled_text,
+        }
+        self.hass.async_create_task(self._replace(prompt, texts[state]), eager_start=False)
 
     @callback
     def _on_action(self, event: Event) -> None:
@@ -356,7 +349,7 @@ class Broker:
                     detail={"failed": [k for k, v in checks.items() if not v], "user_id": user_id},
                 )
             return
-        device = next((a.device_name for a in self.approvers() if a.user_id == user_id), None)
+        device = self._device_for(user_id)
         self._decide(prompt, APPROVED if verb == "APPROVE" else REJECTED, user_id=user_id, via="phone", device=device)
 
     @callback
@@ -372,7 +365,7 @@ class Broker:
         user_id = event.context.user_id
         if prompt is None or not prompt.open or user_id is None or user_id not in self.approver_user_ids():
             return
-        device = next((a.device_name for a in self.approvers() if a.user_id == user_id), None)
+        device = self._device_for(user_id)
         if device is None or device in prompt.delivered_to:
             return
         prompt.delivered_to.append(device)
@@ -381,10 +374,7 @@ class Broker:
     @callback
     def decide_panel(self, prompt_id: str, approve: bool, user_id: str) -> Prompt | None:
         """Panel fallback (WebSocket, admin only). The user must be a panel or phone approver."""
-        if self._stopped:
-            return None
-        prompt = self.prompts.get(prompt_id)
-        if prompt is None or not prompt.open:
+        if self._stopped or (prompt := self._open_prompt(prompt_id)) is None:
             return None
         if user_id not in self.panel_user_ids and user_id not in self.approver_user_ids():
             if self.audit:
@@ -397,26 +387,19 @@ class Broker:
 
     @callback
     def cancel(self, prompt_id: str) -> Prompt | None:
-        if self._stopped:
-            return None
-        prompt = self.prompts.get(prompt_id)
-        if prompt is None or not prompt.open:
+        if self._stopped or (prompt := self._open_prompt(prompt_id)) is None:
             return None
         self._decide(prompt, CANCELLED, user_id=None, via="agent", device=None)
         return prompt
 
     @callback
     def _expire(self, prompt_id: str) -> None:
-        prompt = self.prompts.get(prompt_id)
-        if prompt is not None and prompt.state == PENDING:
+        if (prompt := self.prompts.get(prompt_id)) is not None and prompt.state == PENDING:
             self._decide(prompt, EXPIRED, user_id=None, via="expiry", device=None)
 
     @callback
     def _backup(self, prompt_id: str) -> None:
-        if self._stopped:
-            return
-        prompt = self.prompts.get(prompt_id)
-        if prompt is None or not prompt.open or prompt.delivered_to:
+        if self._stopped or (prompt := self._open_prompt(prompt_id)) is None or prompt.delivered_to:
             return
         persistent_notification.async_create(
             self.hass,

@@ -22,11 +22,12 @@ and those things are never exposed.
 
 ## Status
 
-**Not released yet.** Requires Home Assistant 2026.12.2 or later.
+**Pre-release.** 0.1.x is tagged and installable from a custom repository (HACS); expect breaking
+changes before 1.0. Requires Home Assistant 2026.12.2 or later.
 
 - [x] Agents connect with OAuth through your public Home Assistant URL; each new agent needs your approval
 - [x] Static tokens for unattended agents
-- [x] Read tools: `list_entities`, `get_state`, `get_history`, `list_areas`
+- [x] Read tools: `whoami`, `list_entities`, `get_state`, `get_history`, `list_areas`
 - [x] `control` tool: on/off, brightness, colour temperature, temperature, HVAC mode, fan speed, humidity
 - [x] Permissions set by Home Assistant labels: `AI read`, `AI control`, `AI ask`, `AI never`
 - [x] Open, Locked and Quiet modes, with per-agent unlock from your phone and an `AI anytime` label for entities that stay usable while locked

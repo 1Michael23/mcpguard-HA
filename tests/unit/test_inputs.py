@@ -84,14 +84,30 @@ def test_history_resolution_and_buckets() -> None:
     assert history.pick_resolution("week", timedelta(hours=1), 10) == "week"
     start = datetime(2026, 1, 1, tzinfo=UTC)
     numeric = [(start + timedelta(minutes=i * 10), str(float(i))) for i in range(12)]
-    rows, is_numeric = history._bucket(numeric, start, timedelta(hours=1))
+    rows, is_numeric = history._bucket(numeric, start, start + timedelta(hours=2), timedelta(hours=1))
     assert is_numeric and rows[0] == ["2026-01-01T00:00:00Z", 2.5, 0.0, 5.0, None]
+    assert rows[1] == ["2026-01-01T01:00:00Z", 8.5, 6.0, 11.0, None]
+    # R4: means are weighted by how long each value was held, and the last value carries forward
+    # into buckets without a change.
+    held = [(start, "0"), (start + timedelta(minutes=50), "5")]
+    rows, is_numeric = history._bucket(held, start, start + timedelta(hours=2), timedelta(hours=1))
+    assert is_numeric and rows == [
+        ["2026-01-01T00:00:00Z", 0.8333, 0.0, 5.0, None],  # (0*50 + 5*10) / 60 minutes
+        ["2026-01-01T01:00:00Z", 5.0, 5.0, 5.0, None],  # no change: the 5 carries forward
+    ]
     categorical = [(start, "on"), (start + timedelta(minutes=5), "off")]
-    rows, is_numeric = history._bucket(categorical, start, timedelta(hours=1))
+    rows, is_numeric = history._bucket(categorical, start, start + timedelta(hours=1), timedelta(hours=1))
     assert not is_numeric and rows[0][-1] == "off"
+    rows, is_numeric = history._bucket([(start, "on")], start, start + timedelta(hours=2), timedelta(hours=1))
+    assert not is_numeric and [row[-1] for row in rows] == ["on", "on"]  # carried through the empty hour
+    # Leading gaps (before the first change) stay empty.
+    rows, is_numeric = history._bucket(
+        [(start + timedelta(minutes=90), "on")], start, start + timedelta(hours=2), timedelta(hours=1)
+    )
+    assert not is_numeric and rows == [["2026-01-01T01:00:00Z", None, None, None, None, "on"]]
     # Mixed numeric/string series degrade to states, so a mean is never presented as a state.
     mixed = [(start, "1.0"), (start + timedelta(minutes=5), "on"), (start + timedelta(minutes=30), "2.0")]
-    rows, is_numeric = history._bucket(mixed, start, timedelta(hours=1))
+    rows, is_numeric = history._bucket(mixed, start, start + timedelta(hours=1), timedelta(hours=1))
     assert not is_numeric and rows[0][-1] == "2.0" and rows[0][1] is None
     assert history.number("nan") is None and history.number(True) is None and history.number("1.5") == 1.5
 
@@ -130,6 +146,28 @@ def test_history_csv_long_format() -> None:
         "entity_id,t,state,mean,min,max,change",
         "sensor.a,2026-01-01T00:00:00Z,,1.5,,2,",
         "light.b,2026-01-01T00:00:00Z,on,,,,",
+    ]
+
+
+def test_history_csv_escapes_formula_cells() -> None:
+    """Value cells that start like a spreadsheet formula are prefixed with ' so they cannot execute."""
+    hostile = "=cmd|'/C calc'!A0"
+    series = [
+        {"entity_id": "sensor.a", "columns": ["t", "state"], "rows": [["2026-01-01T00:00:00Z", hostile]]},
+        {"entity_id": "sensor.b", "columns": ["t", "state"], "rows": [["2026-01-01T00:00:00Z", "+1+1"]]},
+        {"entity_id": "sensor.c", "columns": ["t", "state"], "rows": [["2026-01-01T00:00:00Z", "-2+3"]]},
+        {"entity_id": "sensor.d", "columns": ["t", "state"], "rows": [["2026-01-01T00:00:00Z", "@SUM(1,1)"]]},
+        {"entity_id": "sensor.e", "columns": ["t", "state"], "rows": [["2026-01-01T00:00:00Z", "on"]]},
+        {"entity_id": "sensor.f", "columns": ["t", "mean"], "rows": [["2026-01-01T00:00:00Z", -1.5]]},
+    ]
+    assert history.to_csv(series).splitlines() == [
+        "entity_id,t,state,mean,min,max,change",
+        f"sensor.a,2026-01-01T00:00:00Z,'{hostile},,,,",
+        "sensor.b,2026-01-01T00:00:00Z,'+1+1,,,,",
+        "sensor.c,2026-01-01T00:00:00Z,'-2+3,,,,",
+        'sensor.d,2026-01-01T00:00:00Z,"\'@SUM(1,1)",,,,',
+        "sensor.e,2026-01-01T00:00:00Z,on,,,,",
+        "sensor.f,2026-01-01T00:00:00Z,,-1.5,,,",  # a numeric -1.5 is a number, not a formula
     ]
 
 

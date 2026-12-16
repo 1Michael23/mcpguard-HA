@@ -7,8 +7,9 @@ from HA are untrusted and only ever appear inside JSON fields (§12.3).
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
@@ -61,9 +62,7 @@ WRITE_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": True, "idempotent
 def tool_result(structured: dict[str, Any], summary: str | None = None, *, is_error: bool = False) -> dict[str, Any]:
     text = summary if summary is not None else json.dumps(structured, default=str, ensure_ascii=False)
     out: dict[str, Any] = {"content": [{"type": "text", "text": text}], "structuredContent": structured}
-    if is_error:
-        out["isError"] = True
-    return out
+    return {**out, "isError": True} if is_error else out
 
 
 @dataclass
@@ -112,10 +111,7 @@ class ToolContext:
     def visible_states(self, fb: FactsBuilder) -> list[tuple[State, EntityFacts]]:
         out = []
         for state in self.rt.hass.states.async_all():
-            if not fb.usable(state.entity_id):
-                continue
-            facts = fb.facts(state.entity_id)
-            if self.sees(facts):
+            if fb.usable(state.entity_id) and self.sees(facts := fb.facts(state.entity_id)):
                 out.append((state, facts))
         return out
 
@@ -137,19 +133,14 @@ class Tool:
     name: str
     title: str
     description: str
-    input_schema: dict[str, Any]
-    validator: vol.Schema
     handler: Callable[[ToolContext, dict[str, Any], AuditRecord], Awaitable[dict[str, Any]]]
-    annotations: dict[str, bool]
+    input_schema: dict[str, Any] = field(default_factory=lambda: _object({}))
+    validator: vol.Schema = field(default_factory=lambda: vol.Schema({}))
+    annotations: dict[str, bool] = field(default_factory=lambda: READ_ANNOTATIONS)
 
     def describe(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "title": self.title,
-            "description": self.description,
-            "inputSchema": self.input_schema,
-            "annotations": {"title": self.title, **self.annotations},
-        }
+        base = {"name": self.name, "title": self.title, "description": self.description}
+        return {**base, "inputSchema": self.input_schema, "annotations": {"title": self.title, **self.annotations}}
 
     def validate(self, args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -173,9 +164,7 @@ def _int_range(low: int, high: int) -> Callable[[Any], int]:
 
 
 def _area_name(fb: FactsBuilder, area_id: str | None) -> str | None:
-    if not area_id:
-        return None
-    area = fb.areas.async_get_area(area_id)
+    area = fb.areas.async_get_area(area_id) if area_id else None
     return sanitize_text(area.name) if area else None
 
 
@@ -191,29 +180,20 @@ async def _whoami(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> d
     assert profile is not None and rt.policy is not None
     fb = FactsBuilder(rt.hass)
     visible = ctx.visible_states(fb)
-    allow = ask = 0
-    for _, facts in visible:
-        tier = ctx.control_tier(facts)
-        allow += tier is Tier.ALLOW
-        ask += tier is Tier.ASK
+    tiers = [ctx.control_tier(facts) for _, facts in visible]
+    tools = visible_tools(profile)
     until = unlocked_until(rt, ctx.conn.id)
+    unlocked = history.iso(datetime.fromtimestamp(until, UTC)) if until else None
     out = {
         "client": ctx.conn.client_name,
         "profile": profile.name,
-        "tools": visible_tools(profile),
+        "tools": tools,
         "read": {"entities": len(visible), "domains": sorted({f.domain for _, f in visible})},
-        "control": {"allow": allow, "ask": ask, "available": "control" in visible_tools(profile)},
+        "control": {"allow": tiers.count(Tier.ALLOW), "ask": tiers.count(Tier.ASK), "available": "control" in tools},
         "scripts": [s.entity_id for s in profile.scripts],
-        "approvals": {
-            # Proposals arrive in M4: until then an ask is refused, never prompted.
-            "available": False,
-            "expiry_seconds": rt.policy.approvals.expiry_seconds,
-        },
-        "access": {
-            "mode": rt.mode,
-            "locked": ctx.locked,
-            "unlocked_until": history.iso(datetime.fromtimestamp(until, UTC)) if until else None,
-        },
+        # Proposals arrive in M4: until then an ask is refused, never prompted.
+        "approvals": {"available": False, "expiry_seconds": rt.policy.approvals.expiry_seconds},
+        "access": {"mode": rt.mode, "locked": ctx.locked, "unlocked_until": unlocked},
         "limits": {
             "entities_per_call": rt.policy.limits.entities_per_call,
             "control_calls_per_hour": rt.policy.limits.control_calls_per_hour,
@@ -230,10 +210,7 @@ def _match_area(fb: FactsBuilder, query: str) -> str | None:
     if fb.areas.async_get_area(query):
         return query
     q = query.casefold()
-    for area in fb.areas.async_list_areas():
-        if area.name.casefold() == q:
-            return area.id
-    return None
+    return next((a.id for a in fb.areas.async_list_areas() if a.name.casefold() == q), None)
 
 
 def _match_floor(fb: FactsBuilder, query: str) -> str | None:
@@ -246,14 +223,10 @@ def _match_floor(fb: FactsBuilder, query: str) -> str | None:
 async def _list_entities(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> dict[str, Any]:
     fb = FactsBuilder(ctx.rt.hass)
     area_id = floor_id = None
-    if args.get("area"):
-        area_id = _match_area(fb, args["area"])
-        if area_id is None:
-            return tool_result({"entities": [], "truncated": False})
-    if args.get("floor"):
-        floor_id = _match_floor(fb, args["floor"])
-        if floor_id is None:
-            return tool_result({"entities": [], "truncated": False})
+    if args.get("area") and (area_id := _match_area(fb, args["area"])) is None:
+        return tool_result({"entities": [], "truncated": False})
+    if args.get("floor") and (floor_id := _match_floor(fb, args["floor"])) is None:
+        return tool_result({"entities": [], "truncated": False})
     query = (args.get("query") or "").casefold()
     rows: list[dict[str, Any]] = []
     for state, facts in ctx.visible_states(fb):
@@ -298,25 +271,17 @@ def _get_state_ids(value: Any) -> list[str]:
         ids = normalise_entity_ids(raw)
     except TargetError as err:
         raise vol.Invalid(str(err)) from err
-    if any(len(eid) > 255 for eid in ids):
-        raise vol.Invalid("entity ID must be at most 255 characters")
     if not 1 <= len(ids) <= MAX_GET_STATE_IDS:
         raise vol.Invalid(f"entity_ids must contain between 1 and {MAX_GET_STATE_IDS} entity IDs")
     return ids
 
 
 async def _get_state(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> dict[str, Any]:
-    try:
-        ids = normalise_entity_ids(args["entity_ids"])
-    except TargetError as err:
-        raise ToolError(str(err)) from err
-    if not 1 <= len(ids) <= MAX_GET_STATE_IDS:
-        raise ToolError(f"entity_ids must contain between 1 and {MAX_GET_STATE_IDS} entity IDs")
     assert ctx.profile is not None and ctx.rt.policy is not None
     fb = FactsBuilder(ctx.rt.hass)
     states: list[dict[str, Any]] = []
     not_visible = 0
-    for eid in ids:
+    for eid in args["entity_ids"]:
         state = ctx.rt.hass.states.get(eid)
         if state is None or not fb.usable(eid) or not ctx.sees(fb.facts(eid)):
             not_visible += 1  # denied and missing look the same (P5)
@@ -417,10 +382,7 @@ async def _get_history(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord)
 async def _list_areas(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord) -> dict[str, Any]:
     hass = ctx.rt.hass
     fb = FactsBuilder(hass)
-    counts: dict[str, int] = {}
-    for _, facts in ctx.visible_states(fb):
-        if facts.area_id:
-            counts[facts.area_id] = counts.get(facts.area_id, 0) + 1
+    counts = Counter(f.area_id for _, f in ctx.visible_states(fb) if f.area_id)
     floors = fr.async_get(hass)
     grouped: dict[str | None, list[dict[str, Any]]] = {}
     for area in ar.async_get(hass).async_list_areas():
@@ -584,18 +546,12 @@ async def _control_once(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord
         # like a denied one, so an agent cannot probe which hidden entities exist.
         return deny("unresolved", "policy")
     fb = FactsBuilder(hass)
+    facts = [fb.facts(e) for e in [*res.entities, *res.groups]] if res.entities else []
     decision = evaluate(
-        policy,
-        profile,
-        CONTROL,
-        [fb.facts(e) for e in [*res.entities, *res.groups]] if res.entities else [],
-        enabled=rt.enabled,
-        quiet=ctx.quiet,
-        locked=ctx.locked,
-        allow_ask=ctx.ask_tier,
+        policy, profile, CONTROL, facts, enabled=rt.enabled, quiet=ctx.quiet, locked=ctx.locked, allow_ask=ctx.ask_tier
     )
     if decision.tier is Tier.DENY and ctx.locked and decision.reason == "policy":
-        unlocked = evaluate(policy, profile, CONTROL, [fb.facts(e) for e in [*res.entities, *res.groups]], enabled=True)
+        unlocked = evaluate(policy, profile, CONTROL, facts, enabled=True)
         ctx.lock_blocked = unlocked.tier is not Tier.DENY
     if decision.tier is Tier.DENY:
         if decision.reason == "quiet":
@@ -649,9 +605,7 @@ async def _control_once(ctx: ToolContext, args: dict[str, Any], rec: AuditRecord
             return {"status": "error", "entities": done, "message": message, "audit_id": rec.id}, "allow"
         done.extend(ids)
     ctx.finish(rec, decision="allow", rule=decision.rule, outcome="ok", ha_result="timeout" if note else "ok")
-    out: dict[str, Any] = {"status": "done", "entities": done, "audit_id": rec.id}
-    if note:
-        out["note"] = note
+    out: dict[str, Any] = {"status": "done", "entities": done, "audit_id": rec.id} | ({"note": note} if note else {})
     return out, "allow"
 
 
@@ -663,31 +617,32 @@ def _late_failure(call: asyncio.Future[Any]) -> None:
 
 # ---- registry --------------------------------------------------------------------------
 
-_NO_ARGS = vol.Schema({})
+
+def _object(properties: dict[str, Any], required: list[str] | None = None, **extra: Any) -> dict[str, Any]:
+    req = {"required": required} if required else {}
+    return {"type": "object", **req, "properties": properties, "additionalProperties": False, **extra}
+
 
 TOOLS: dict[str, Tool] = {
     t.name: t
     for t in (
         Tool(
-            name="whoami",
-            title="What can I do?",
-            description="Your client, profile and permissions in this home. Call this first.",
-            input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-            validator=_NO_ARGS,
-            handler=_whoami,
-            annotations=READ_ANNOTATIONS,
+            "whoami",
+            "What can I do?",
+            "Your client, profile and permissions in this home. Call this first.",
+            _whoami,
         ),
         Tool(
-            name="list_entities",
-            title="List entities",
-            description=(
+            "list_entities",
+            "List entities",
+            (
                 "List Home Assistant entities you may see, with their state and whether you may "
                 "control them (allow, ask = needs the owner's approval, deny). Filter by domain, "
                 "area, floor, integration or text."
             ),
-            input_schema={
-                "type": "object",
-                "properties": {
+            _list_entities,
+            input_schema=_object(
+                {
                     "domain": {"type": "string", "description": "For example light, climate, sensor"},
                     "area": {"type": "string", "description": "Area name or ID"},
                     "floor": {"type": "string", "description": "Floor name or ID"},
@@ -695,9 +650,8 @@ TOOLS: dict[str, Tool] = {
                     "query": {"type": "string", "maxLength": 64, "description": "Matches entity ID or name"},
                     "verb": {"enum": [READ, CONTROL], "default": READ},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 100},
-                },
-                "additionalProperties": False,
-            },
+                }
+            ),
             validator=vol.Schema(
                 {
                     vol.Optional("domain"): vol.All(str, vol.Match(r"^[a-z_]{1,64}$")),
@@ -709,32 +663,25 @@ TOOLS: dict[str, Tool] = {
                     vol.Optional("limit", default=100): _int_range(1, 200),
                 }
             ),
-            handler=_list_entities,
-            annotations=READ_ANNOTATIONS,
         ),
         Tool(
-            name="get_state",
-            title="Get state",
-            description=(
+            "get_state",
+            "Get state",
+            (
                 "Current state and selected attributes of up to 20 entities. Entities you may not "
                 "see, or that do not exist, are only counted in not_visible."
             ),
-            input_schema={
-                "type": "object",
-                "required": ["entity_ids"],
-                "properties": {
-                    "entity_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 20}
-                },
-                "additionalProperties": False,
-            },
+            _get_state,
+            input_schema=_object(
+                {"entity_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 20}},
+                required=["entity_ids"],
+            ),
             validator=vol.Schema({vol.Required("entity_ids"): _get_state_ids}),
-            handler=_get_state,
-            annotations=READ_ANNOTATIONS,
         ),
         Tool(
-            name="get_history",
-            title="Get history",
-            description=(
+            "get_history",
+            "Get history",
+            (
                 "History of up to 10 entities for analysis, from the last hours to years back. "
                 "resolution 'auto' returns state changes for spans up to a day, otherwise mean/min/max "
                 "(and 'change' for meters) per 5 minutes, hour, day, week or month: from long-term "
@@ -742,9 +689,9 @@ TOOLS: dict[str, Tool] = {
                 "states (about the last 10 days). Rows are [t, ...columns]. format 'csv' returns one CSV "
                 "table as text. If truncated, call again with start = next_start."
             ),
-            input_schema={
-                "type": "object",
-                "properties": {
+            _get_history,
+            input_schema=_object(
+                {
                     "entity_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10},
                     "entity_id": {"type": "string", "description": "Shorthand for one entity"},
                     "hours": {"type": "integer", "minimum": 1, "maximum": 8784, "default": 24},
@@ -753,9 +700,8 @@ TOOLS: dict[str, Tool] = {
                     "resolution": {"enum": list(history.RESOLUTIONS), "default": "auto"},
                     "format": {"enum": ["rows", "csv"], "default": "rows"},
                     "max_points": {"type": "integer", "minimum": 10, "maximum": 2000, "default": 1000},
-                },
-                "additionalProperties": False,
-            },
+                }
+            ),
             validator=vol.Schema(
                 {
                     vol.Optional("entity_ids"): [vol.All(str, vol.Length(max=255))],
@@ -768,32 +714,27 @@ TOOLS: dict[str, Tool] = {
                     vol.Optional("max_points", default=1000): _int_range(10, 2000),
                 }
             ),
-            handler=_get_history,
-            annotations=READ_ANNOTATIONS,
         ),
         Tool(
-            name="control",
-            title="Control devices",
-            description=(
+            "control",
+            "Control devices",
+            (
                 "Switch lights, switches, fans, climate and humidifiers, or set brightness, colour "
                 "temperature, temperature, modes, fan speed or humidity. Target entity IDs (preferred), "
                 "or areas, devices, labels or floors. Every target entity must be allowed for you, or the "
                 "whole call is denied. Use a new idempotency_key per intended action."
             ),
-            input_schema={
-                "type": "object",
-                "required": ["action", "target", "idempotency_key"],
-                "properties": {
+            _control,
+            input_schema=_object(
+                {
                     "action": {"enum": list(ACTIONS)},
-                    "target": {
-                        "type": "object",
-                        "properties": {
+                    "target": _object(
+                        {
                             key: {"type": "array", "items": {"type": "string"}, "maxItems": limit}
                             for key, limit in TARGET_MAX.items()
                         },
-                        "additionalProperties": False,
-                        "minProperties": 1,
-                    },
+                        minProperties=1,
+                    ),
                     "value": {
                         "type": ["number", "string"],
                         "description": "brightness 1-100, kelvin, temperature, mode, percentage or humidity",
@@ -801,8 +742,8 @@ TOOLS: dict[str, Tool] = {
                     "reason": {"type": "string", "maxLength": 200, "description": "Why, in a few words"},
                     "idempotency_key": {"type": "string", "minLength": 8, "maxLength": 64},
                 },
-                "additionalProperties": False,
-            },
+                required=["action", "target", "idempotency_key"],
+            ),
             validator=vol.Schema(
                 {
                     vol.Required("action"): vol.In(list(ACTIONS)),
@@ -812,18 +753,9 @@ TOOLS: dict[str, Tool] = {
                     vol.Required("idempotency_key"): vol.All(str, vol.Match(r"^[A-Za-z0-9_.:-]{8,64}$")),
                 }
             ),
-            handler=_control,
             annotations=WRITE_ANNOTATIONS,
         ),
-        Tool(
-            name="list_areas",
-            title="List areas",
-            description="Floors and areas that contain entities you may see.",
-            input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-            validator=_NO_ARGS,
-            handler=_list_areas,
-            annotations=READ_ANNOTATIONS,
-        ),
+        Tool("list_areas", "List areas", "Floors and areas that contain entities you may see.", _list_areas),
     )
 }
 

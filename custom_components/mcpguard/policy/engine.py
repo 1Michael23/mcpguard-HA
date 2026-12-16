@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import time
 from enum import IntEnum
 
-from ..const import ALWAYS_DENIED_DOMAINS, DENIED_COVER_CLASSES
+from ..const import ALWAYS_DENIED_DOMAINS, DEFAULT_EXPIRY, DENIED_COVER_CLASSES
 
 
 class Tier(IntEnum):
@@ -61,10 +61,10 @@ class Selector:
 
     def matches(self, e: EntityFacts) -> bool:
         return bool(
-            (self.labels & e.labels)
-            or (e.area_id is not None and e.area_id in self.areas)
-            or (e.floor_id is not None and e.floor_id in self.floors)
-            or (e.platform is not None and e.platform in self.integrations)
+            self.labels & e.labels
+            or e.area_id in self.areas
+            or e.floor_id in self.floors
+            or e.platform in self.integrations
             or e.domain in self.domains
             or e.entity_id in self.entity_ids
         )
@@ -125,7 +125,7 @@ class QuietHours:
 
 @dataclass(frozen=True, slots=True)
 class Approvals:
-    expiry_seconds: int = 300
+    expiry_seconds: int = DEFAULT_EXPIRY
     quiet_hours: QuietHours | None = None
     batch_max_actions: int = 5
     unlock_hours: int = 2  # §10.8: how long an unlock tap opens one connection
@@ -166,9 +166,7 @@ def deny_reason(policy: Policy, rule: str, e: EntityFacts) -> str:
     if rule == "invariant":
         if e.own:
             return "mcpguard"
-        if e.labels & policy.never_labels:
-            return "never_label"
-        return "denied_domain"
+        return "never_label" if e.labels & policy.never_labels else "denied_domain"
     if rule == "locked":
         return "locked"
     return "unlabelled" if rule == "default" else "profile_rule"
@@ -191,9 +189,9 @@ def entity_tier(
     if verb == CONTROL and entity_tier(policy, profile, READ, e, locked=locked)[0] is Tier.DENY:
         return Tier.DENY, "read_denied"
     tier, rule = Tier.DENY, "default"
+    rules = profile.rules(verb)
     for t in (Tier.ALLOW, Tier.ASK, Tier.DENY):
-        sel = profile.rules(verb).get(t)
-        if sel is not None and sel.matches(e):
+        if (sel := rules.get(t)) is not None and sel.matches(e):
             tier, rule = t, sel.describe(e)
     return tier, rule
 
@@ -240,12 +238,11 @@ def evaluate(
     if worst is Tier.DENY:
         return Decision(Tier.DENY, "policy", worst_rule, tiers)
 
-    decision, reason = worst, "ok"
-    if verb == CONTROL and len(ents) > policy.limits.entities_per_call and decision < Tier.ASK:
-        decision, worst_rule = Tier.ASK, "limit:entities_per_call"  # I5
-    if decision is Tier.ASK:
+    if verb == CONTROL and len(ents) > policy.limits.entities_per_call and worst < Tier.ASK:
+        worst, worst_rule = Tier.ASK, "limit:entities_per_call"  # I5
+    if worst is Tier.ASK:
         if not profile.ask_tier or not allow_ask:
             return Decision(Tier.DENY, "no_ask_tier", worst_rule, tiers)
         if quiet:
             return Decision(Tier.DENY, "quiet", worst_rule, tiers)
-    return Decision(decision, reason, worst_rule, tiers)
+    return Decision(worst, "ok", worst_rule, tiers)

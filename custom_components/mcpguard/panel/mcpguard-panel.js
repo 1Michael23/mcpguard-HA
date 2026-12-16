@@ -3866,20 +3866,6 @@ class mt extends T {
       line-height: 1.45;
       margin: 12px 0 0;
     }
-    .entity {
-      align-items: center;
-      border: 1px solid var(--divider-color);
-      border-radius: 8px;
-      display: flex;
-      gap: 10px;
-      min-width: 0;
-      padding: 10px 12px;
-    }
-    .entity ha-icon {
-      --mdc-icon-size: 20px;
-      color: var(--secondary-text-color);
-      flex-shrink: 0;
-    }
     .dialog-body {
       display: flex;
       flex-direction: column;
@@ -3901,25 +3887,6 @@ class mt extends T {
       display: flex;
       flex-direction: column;
       gap: 6px;
-    }
-    .field input {
-      background: var(--card-background-color);
-      border: 1px solid var(--divider-color);
-      border-radius: 10px;
-      color: var(--primary-text-color);
-      font: inherit;
-      font-size: 14px;
-      height: 48px;
-      outline: none;
-      padding: 0 14px;
-      width: 100%;
-    }
-    .field input:focus {
-      border-color: var(--primary-color);
-      box-shadow: 0 0 0 1px var(--primary-color);
-    }
-    .field input::placeholder {
-      color: var(--secondary-text-color);
     }
     .token-box {
       align-items: center;
@@ -3965,9 +3932,6 @@ class mt extends T {
       }
       .filter-select {
         width: 100%;
-      }
-      .entity-grid {
-        grid-template-columns: 1fr;
       }
     }
   `;

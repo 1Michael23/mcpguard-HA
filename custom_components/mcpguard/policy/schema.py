@@ -6,6 +6,7 @@ Options are JSON in the config entry. Any validation failure raises
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import time
 import re
 from typing import Any, cast
@@ -17,7 +18,6 @@ from ..const import (
     CONF_LABELS,
     CONF_LIMITS,
     CONF_PROFILES,
-    DEFAULT_EXPIRY,
     LABEL_ANYTIME,
     LABEL_ASK,
     LABEL_CONTROL,
@@ -26,21 +26,15 @@ from ..const import (
 )
 from .engine import Approvals, Limits, Policy, Profile, QuietHours, ScriptRule, Selector, Tier
 
-TOOLS_ALL = frozenset(
-    {
-        "whoami",
-        "list_entities",
-        "get_state",
-        "get_history",
-        "list_areas",
-        "control",
-        "run_script",
-        "get_proposal",
-        "cancel_proposal",
-        "get_logs",
-    }
+
+def _words(names: str) -> frozenset[str]:
+    return frozenset(names.split())
+
+
+TOOLS_ALL = _words(
+    "whoami list_entities get_state get_history list_areas control run_script get_proposal cancel_proposal get_logs"
 )
-TOOLS_READ = frozenset({"whoami", "list_entities", "get_state", "get_history", "list_areas"})
+TOOLS_READ = _words("whoami list_entities get_state get_history list_areas")
 TOOLS_DEFAULT = TOOLS_ALL - {"get_logs"}
 
 
@@ -48,7 +42,8 @@ class PolicyError(ValueError):
     """Options do not describe a valid policy."""
 
 
-_IDS_SCHEMA = vol.Schema([vol.All(str, vol.Length(min=1, max=255))])
+_ID = vol.All(str, vol.Length(min=1, max=255))
+_IDS_SCHEMA = vol.Schema([_ID])
 
 
 def _ids(value: Any) -> list[str]:
@@ -57,12 +52,8 @@ def _ids(value: Any) -> list[str]:
 
 SELECTOR = vol.Schema(
     {
-        vol.Optional("labels", default=list): _ids,
-        vol.Optional("areas", default=list): _ids,
-        vol.Optional("floors", default=list): _ids,
-        vol.Optional("integrations", default=list): _ids,
-        vol.Optional("domains", default=list): _ids,
-        vol.Optional("entity_ids", default=list): _ids,
+        vol.Optional(k, default=list): _ids
+        for k in ("labels", "areas", "floors", "integrations", "domains", "entity_ids")
     }
 )
 VERB_RULES = vol.Schema({vol.Optional(t): SELECTOR for t in ("allow", "ask", "deny")})
@@ -98,29 +89,37 @@ def _hhmm(value: Any) -> str:
     return cast(str, value)
 
 
+_DEFAULT_LIMITS = Limits()
+_DEFAULT_APPROVALS = Approvals()
+_LIMITS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("entities_per_call", default=_DEFAULT_LIMITS.entities_per_call): vol.All(int, vol.Range(1, 50)),
+        vol.Optional("control_calls_per_hour", default=_DEFAULT_LIMITS.control_calls_per_hour): vol.All(
+            int, vol.Range(1, 1000)
+        ),
+        vol.Optional("read_calls_per_minute", default=_DEFAULT_LIMITS.read_calls_per_minute): vol.All(
+            int, vol.Range(1, 600)
+        ),
+    }
+)
+_APPROVALS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("expiry_seconds", default=_DEFAULT_APPROVALS.expiry_seconds): vol.All(int, vol.Range(60, 900)),
+        vol.Optional("quiet_hours", default=None): vol.Any(
+            None, {vol.Required("start"): _hhmm, vol.Required("end"): _hhmm}
+        ),
+        vol.Optional("batch_max_actions", default=_DEFAULT_APPROVALS.batch_max_actions): vol.All(int, vol.Range(1, 5)),
+        vol.Optional("unlock_hours", default=_DEFAULT_APPROVALS.unlock_hours): vol.All(int, vol.Range(1, 24)),
+    }
+)
 OPTIONS = vol.Schema(
     {
         vol.Required(CONF_PROFILES): vol.All(
             vol.Schema({vol.Match(r"^[a-z][a-z0-9_]{0,31}$"): PROFILE}), vol.Length(min=1)
         ),
-        vol.Required(CONF_LABELS): vol.Schema({str: vol.All(str, vol.Length(min=1, max=255))}),
-        vol.Optional(CONF_LIMITS, default=dict): vol.Schema(
-            {
-                vol.Optional("entities_per_call", default=10): vol.All(int, vol.Range(1, 50)),
-                vol.Optional("control_calls_per_hour", default=30): vol.All(int, vol.Range(1, 1000)),
-                vol.Optional("read_calls_per_minute", default=60): vol.All(int, vol.Range(1, 600)),
-            }
-        ),
-        vol.Optional(CONF_APPROVALS, default=dict): vol.Schema(
-            {
-                vol.Optional("expiry_seconds", default=DEFAULT_EXPIRY): vol.All(int, vol.Range(60, 900)),
-                vol.Optional("quiet_hours", default=None): vol.Any(
-                    None, {vol.Required("start"): _hhmm, vol.Required("end"): _hhmm}
-                ),
-                vol.Optional("batch_max_actions", default=5): vol.All(int, vol.Range(1, 5)),
-                vol.Optional("unlock_hours", default=2): vol.All(int, vol.Range(1, 24)),
-            }
-        ),
+        vol.Required(CONF_LABELS): vol.Schema({str: _ID}),
+        vol.Optional(CONF_LIMITS, default=dict): _LIMITS_SCHEMA,
+        vol.Optional(CONF_APPROVALS, default=dict): _APPROVALS_SCHEMA,
     },
     extra=vol.ALLOW_EXTRA,  # approvers, clients and other non-policy settings live alongside
 )
@@ -170,20 +169,19 @@ def parse_policy(options: dict[str, Any]) -> Policy:
     except vol.Invalid as err:
         raise PolicyError(str(err)) from err
 
+    raw_profiles = opts[CONF_PROFILES]
     profiles: dict[str, Profile] = {}
-    for name in opts[CONF_PROFILES]:
-        raw = _resolve_inherit(opts[CONF_PROFILES], name)
-        tools = raw.get("tools")
+    for name in raw_profiles:
+        raw = _resolve_inherit(raw_profiles, name)
         scripts = tuple(ScriptRule(s["entity_id"], Tier[s["tier"].upper()]) for s in raw.get("scripts", []))
-        script_ids = [rule.entity_id for rule in scripts]
-        if len(script_ids) != len(set(script_ids)):
+        if len({rule.entity_id for rule in scripts}) != len(scripts):
             raise PolicyError(f"duplicate script in profile {name!r}")
         profiles[name] = Profile(
             name=name,
             read=_verb(raw.get("read")),
             control=_verb(raw.get("control")),
             scripts=scripts,
-            tools=frozenset(tools) if tools is not None else None,
+            tools=frozenset(tools) if (tools := raw.get("tools")) is not None else None,
             ask_tier=raw.get("ask_tier", True),
         )
 
@@ -233,11 +231,6 @@ def default_policy_options(labels: dict[str, str]) -> dict[str, Any]:
                 "ask_tier": False,
             },
         },
-        CONF_LIMITS: {"entities_per_call": 10, "control_calls_per_hour": 30, "read_calls_per_minute": 60},
-        CONF_APPROVALS: {
-            "expiry_seconds": DEFAULT_EXPIRY,
-            "quiet_hours": None,
-            "batch_max_actions": 5,
-            "unlock_hours": 2,
-        },
+        CONF_LIMITS: asdict(_DEFAULT_LIMITS),
+        CONF_APPROVALS: asdict(_DEFAULT_APPROVALS),
     }

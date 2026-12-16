@@ -50,26 +50,21 @@ class RateLimiter:
         while q and now - q[0] >= window:
             q.popleft()
 
-    def _sweep(self, now: float) -> None:
-        """Drop keys whose hits have all expired (amortised, at most once per window)."""
-        if now < self._next_sweep:
-            return
-        self._next_sweep = now + self.window
-        cutoff = now - self.window
-        stale = [key for key, q in self._hits.items() if not q or q[-1] <= cutoff]
-        for key in stale:
-            del self._hits[key]
-
     def hit(self, key: str) -> bool:
         """Record a hit. Returns False if the key is over its limit (hit not recorded)."""
         now = time.monotonic()
-        self._sweep(now)
+        # Drop keys whose hits have all expired (amortised, at most once per window).
+        if now >= self._next_sweep:
+            self._next_sweep = now + self.window
+            cutoff = now - self.window
+            stale = [k for k, q in self._hits.items() if not q or q[-1] <= cutoff]
+            for stale_key in stale:
+                del self._hits[stale_key]
         q = self._hits.get(key)
         if q is None:
             if self.limit <= 0:
                 return False
-            q = deque()
-            self._hits[key] = q
+            self._hits[key] = q = deque()
         self._prune(q, now, self.window)
         if len(q) >= self.limit:
             return False
@@ -84,7 +79,6 @@ class RateLimiter:
         self._prune(q, now, self.window)
         if not q:
             del self._hits[key]
-            return 0
         return len(q)
 
 
@@ -109,10 +103,7 @@ class IdempotencyCache:
 
     def get(self, key: str) -> IdempotentCall | None:
         now = time.monotonic()
-        while self._calls:
-            oldest = next(iter(self._calls.values()))
-            if oldest.expires > now and len(self._calls) <= IDEMPOTENCY_MAX:
-                break
+        while self._calls and (len(self._calls) > IDEMPOTENCY_MAX or next(iter(self._calls.values())).expires <= now):
             self._calls.popitem(last=False)
         return self._calls.get(key)
 
@@ -189,19 +180,16 @@ class Runtime:
         """Allowlisted client IDs → {name, profile} (§7.4)."""
         raw = self.entry.options.get(CONF_CLIENTS, {})
         extra: dict[str, dict[str, str]] = {}
-        if isinstance(raw, dict):
-            for client_id, config in raw.items():
-                if not isinstance(client_id, str) or not isinstance(config, dict):
-                    continue
-                name, profile = config.get("name"), config.get("profile")
-                if isinstance(name, str) and name and isinstance(profile, str) and profile:
-                    extra[client_id] = {"name": name, "profile": profile}
+        for client_id, config in raw.items() if isinstance(raw, dict) else ():
+            if not isinstance(client_id, str) or not isinstance(config, dict):
+                continue
+            name, profile = config.get("name"), config.get("profile")
+            if isinstance(name, str) and name and isinstance(profile, str) and profile:
+                extra[client_id] = {"name": name, "profile": profile}
         return {**DEFAULT_CLIENTS, **extra}
 
     def profile(self, name: str) -> Profile | None:
-        if self.policy is None:
-            return None
-        return self.policy.profiles.get(name)
+        return self.policy.profiles.get(name) if self.policy is not None else None
 
     # ---- kill switch ----------------------------------------------------------------
 
@@ -215,8 +203,7 @@ class Runtime:
 
     @callback
     def notice(self, key: str, title: str, message: str) -> None:
-        now = time.monotonic()
-        if now - self._last_notice.get(key, -1e9) < 3600:
+        if (now := time.monotonic()) - self._last_notice.get(key, -1e9) < 3600:
             return
         self._last_notice[key] = now
         _LOGGER.warning("%s: %s", title, message)

@@ -21,7 +21,7 @@ change, `prepare` says so; update the strings in `demo.py`.
 
 ## Run it
 
-From the repository root, in two terminals. Screenshots also need Chromium on your `PATH`.
+From the repository root, in two terminals. Chromium for screenshots is provided by the dev shell.
 
 ```sh
 # terminal 1: Home Assistant (start it again whenever a step below says so)

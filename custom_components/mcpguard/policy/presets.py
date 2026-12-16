@@ -26,21 +26,14 @@ PRESET_LIGHTS_CLIMATE = "lights_climate"
 PRESET_CUSTOM = "custom"
 PRESETS = (PRESET_LOOK, PRESET_LIGHTS_CLIMATE, PRESET_CUSTOM)
 
+
+def _words(names: str) -> frozenset[str]:
+    return frozenset(names.split())
+
+
 LOOK_DOMAINS = frozenset({"light", "switch", "fan", "climate", "humidifier"})
-LOOK_SENSOR_CLASSES = frozenset(
-    {
-        "temperature",
-        "humidity",
-        "power",
-        "energy",
-        "illuminance",
-        "carbon_dioxide",
-        "pm25",
-        "door",
-        "window",
-        "motion",
-        "moisture",
-    }
+LOOK_SENSOR_CLASSES = _words(
+    "temperature humidity power energy illuminance carbon_dioxide pm25 door window motion moisture"
 )
 CONTROL_DOMAINS = frozenset({"light", "fan", "climate"})
 # Only smart plugs get the ask tier. Integrations expose dozens of other switches (firewall rules,
@@ -69,11 +62,13 @@ def _assignable(entry: er.RegistryEntry) -> bool:
 
     Config and diagnostic entities are device settings, not appliances: presets never touch them.
     """
-    if entry.disabled_by is not None or entry.hidden_by is not None or entry.platform == DOMAIN:
-        return False
-    if entry.entity_category is not None:
-        return False
-    if entry.domain in ALWAYS_DENIED_DOMAINS:
+    if (
+        entry.disabled_by is not None
+        or entry.hidden_by is not None
+        or entry.entity_category is not None
+        or entry.platform == DOMAIN
+        or entry.domain in ALWAYS_DENIED_DOMAINS
+    ):
         return False
     dc = entry.device_class or entry.original_device_class
     return not (entry.domain == "cover" and dc in DENIED_COVER_CLASSES)
@@ -89,8 +84,7 @@ def preset_assignments(hass: HomeAssistant, preset: str) -> dict[str, str]:
             continue
         domain = entry.domain
         dc = entry.device_class or entry.original_device_class
-        look = domain in LOOK_DOMAINS or (domain in ("sensor", "binary_sensor") and dc in LOOK_SENSOR_CLASSES)
-        if not look:
+        if domain not in LOOK_DOMAINS and not (domain in ("sensor", "binary_sensor") and dc in LOOK_SENSOR_CLASSES):
             continue
         role = LABEL_READ
         if preset == PRESET_LIGHTS_CLIMATE:
@@ -104,12 +98,10 @@ def preset_assignments(hass: HomeAssistant, preset: str) -> dict[str, str]:
 
 def apply_assignments(hass: HomeAssistant, labels: dict[str, str], assignments: dict[str, str]) -> int:
     """Add the preset label to each entity. Existing labels are kept. Returns the count."""
-    reg = er.async_get(hass)
-    label_reg = lr.async_get(hass)
+    reg, label_reg = er.async_get(hass), lr.async_get(hass)
     count = 0
     for entity_id, role in assignments.items():
-        entry = reg.async_get(entity_id)
-        if entry is None or not _assignable(entry):
+        if (entry := reg.async_get(entity_id)) is None or not _assignable(entry):
             continue
         label_id = labels.get(role)
         if not label_id or label_reg.async_get_label(label_id) is None:

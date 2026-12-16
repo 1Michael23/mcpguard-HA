@@ -89,8 +89,10 @@ before running a real-instance test of `mcpguard`.
   target resolution, facts builder, read filtering.
 - `approvals/broker.py`, `approvals/words.py` — mobile notification prompts,
   two-word codes, action/receipt handling, panel decisions, expiry.
-- `audit.py` — ring-buffer audit store (`mcpguard.audit`), redaction, JSON log
-  lines and querying.
+- `audit.py` — append-only JSON-lines audit store (`.storage/mcpguard.audit`;
+  a line on receipt and one on finish, last line per id wins on load, compacted
+  atomically at 2× the 10,000-record ring; no HA `Store` envelope), redaction,
+  JSON log lines and querying.
 - `config_flow.py`, `websocket.py`, `switch.py`, `sensor.py`, `diagnostics.py` —
   setup/options UI, admin WebSocket API, kill switch and status sensors, and
   redacted diagnostics.
@@ -127,7 +129,18 @@ before running a real-instance test of `mcpguard`.
   with normal `mypy custom_components`.
 - Frontend code is strict TypeScript (`npm run check`) and bundled by Vite
   (`npm run build`); no runtime dependencies beyond Lit, and no external network
-  requests from the panel. `frontend/node_modules/` is ignored.
+  requests from the panel. `frontend/node_modules/` is ignored. npm packages are
+  exact-pinned in `frontend/package.json` and `frontend/.npmrc` sets
+  `ignore-scripts=true`; always install with `npm ci`. The committed bundle must
+  match the source: `tools/release-check.sh` rebuilds it and fails if the file
+  changes (CI's `checks` job does the same with `git diff --exit-code`).
+- Build/CI hygiene: workflow actions are pinned by full commit SHA (GitHub
+  requires it); adding an action needs its pattern in the repository's allowed
+  actions list. `main` requires signed commits and blocks force pushes/deletion;
+  `v*` tags are immutable (rulesets). Dependabot groups Actions and panel
+  updates without auto-merge; Nix updates (`flake.lock`) are deliberate manual
+  work when bumping HA. Dev-shell tools (`fonttools`, `skia-pathops`, Chromium,
+  ImageMagick) come from the pinned nixpkgs; do not add ad hoc packages.
 - Tests use `asyncio_mode=auto`; integration tests use the harness in
   `tests/conftest.py` (fake mobile-app notification capture, patched CIMD, OAuth
   connect helper, RPC/tap helpers). Lingering timers are tolerated in tests.
@@ -138,9 +151,11 @@ before running a real-instance test of `mcpguard`.
 ## Security and protocol invariants (do not regress)
 
 - **Default deny.** Policy is label-based (`AI read/control/ask/never/protected`);
-  MCP Guard's own entities (`platform == mcpguard`), `AI never`, `AI protected`,
-  and always-denied domains are invariant denials. No AI tool may approve, edit
-  policy, import YAML, or disable the kill switch.
+  MCP Guard's own entities (`platform == mcpguard`), `AI never`, and
+  always-denied domains are invariant denials. The `AI protected` label exists
+  today but denies nothing on its own; it becomes an invariant denial via I7
+  when `run_script` lands (M5). No AI tool may approve, edit policy, import
+  YAML, or disable the kill switch.
 - **Control requires read.** A denied read tier also denies control (rule
   `read_denied`, plan §12.1); agents can never act on entities they cannot see.
 - **Never raise 401.** Every HTTP auth failure must be a returned JSON response,
@@ -157,16 +172,19 @@ before running a real-instance test of `mcpguard`.
   `server/discover` returns `-32601`. Tool outputs are structured JSON and
   attacker-controlled names/strings are sanitized before display.
 - **Audit before side effects (P6).** Every tool call writes and flushes its
-  pre-action audit record before execution (`flush=True`); if persistence fails,
-  the tool is not run and the call is denied with `audit_unavailable`.
+  pre-action audit record before execution (`flush=True` appends the new JSON
+  line and fsyncs it); if persistence fails, the tool is not run and the call is
+  denied with `audit_unavailable`. Never go back to rewriting the whole file on
+  flush.
 - **Kill switch.** `switch.mcpguard_enabled` off denies agent tool calls; it must
   never be reachable/editable by an AI tool.
 - **Access modes (plan §10.8).** `select.mcpguard_mode` (Open/Locked/Quiet) and per-connection
   unlocks are changed only by people and HA (select, scenes, automations, panel, approver tap),
   never by a tool. Open needs an admin or automation (`mode_open_admin`). The lock check sits
   after the invariant denials and never widens policy (`AI anytime` only gets past the lock).
-  Every answer while locked carries the same notice whatever was asked; never make it depend on
-  whether an entity exists or a prompt was sent. Static tokens never prompt.
+  Every completed tool answer while locked carries the same notice whatever was asked (early
+  argument/transport errors do not; plan §9.12); never make it depend on whether an entity
+  exists or a prompt was sent. Static tokens never prompt.
 - **Static tokens.** Static tokens must be bound to a profile with ask tier
   disabled; `tokens/create_static` and `connections/set_profile` reject ask-tier
   profiles for static connections. When adding control tools to `evaluate()`,
@@ -174,10 +192,14 @@ before running a real-instance test of `mcpguard`.
 
 ## Current state and gotchas
 
-- `STATUS.md` is authoritative for milestone progress. At last update (15 Dec
+- `STATUS.md` is authoritative for milestone progress. At last update (16 Dec
   2026): M0 done; M1 accepted for reads on the real instance; M2 code complete
-  (SECURITY and decisions wait on the owner; LICENSE is Apache-2.0); M3 code complete, real-instance
-  check outstanding. Bypass cases land with the feature they attack (M3–M5).
+  except the live L1 check (Decision 1 settled: simplification pass done, G6
+  restated to < 6,000 code lines); SECURITY.md done, LICENSE Apache-2.0, tags
+  v0.1.0 and v0.1.1 cut
+  (they shipped M3/M3.5 code, not the read-only M2 preview). M3 and M3.5 code
+  complete and tested locally; real-instance checks outstanding. Bypass cases
+  land with the feature they attack (M3–M5).
 - `control` evaluates policy *before* checking domains and values, so a denied
   entity never leaks its attributes through an error. A named entity that is
   missing, disabled or hidden denies the whole call exactly like a policy denial
@@ -187,8 +209,10 @@ before running a real-instance test of `mcpguard`.
   (`CONF_SYSTEM_USER` in entry data). Asks are refused (`needs_approval`) until
   M4 proposals exist. Tests use the `services` fixture in `tests/conftest.py`,
   which records calls instead of touching devices.
-- Size budget (plan G6/R7): the integration is about 6,900 raw lines of
-  Python. Prefer simplifying over adding; see `STATUS.md` "Decisions needed".
+- Size budget (plan G6, restated 16 Dec 2026 to < 6,000 non-blank, non-comment
+  lines): the integration is about 6,779 raw lines / 5,622 code lines after the
+  2026-12-16 simplification pass, leaving ~378 lines of headroom. Prefer
+  simplifying over adding; see `STATUS.md`.
 - Successful tool calls must finish their audit record with a `decision`; the panel
   filter and sensors rely on it.
 - Free-text tool arguments use `resolve.reject_templates`; entity IDs must be ASCII
@@ -215,15 +239,16 @@ before running a real-instance test of `mcpguard`.
   leaves the request unanswerable from the phone.
 - Never type invisible characters (zero-width, bidi controls) into files; write escapes through a
   script. `tests/unit/test_source_hygiene.py` fails on them.
-- Connection requests and the CIMD cache are currently **in memory**, not in
-  `.storage` as plan §16 describes; they are lost on restart. This is a known open
-  decision: persist them or update the plan.
+- Connection requests and the CIMD cache stay in memory by design (owner
+  decision 2026-12-16; plan §16 updated to match). A policy save's entry reload
+  clears them; the panel warns before saving.
 - The panel has Connections, Activity, Profiles, Entities and Config. The last three are
   one `mcpguard-access` element (`frontend/src/access.ts`) so a draft survives tab
   changes; shared helpers live in `frontend/src/shared.ts`. Cells rendered inside
   `ha-data-table` cannot use the element's classes (separate shadow root); use inline
   styles there, and columns other than `main` need `showNarrow: true` to appear on phones. Keep the
-  panel minimal: no card subtitles, colour only for what needs attention, filters behind a
+  panel minimal: no decorative card subtitles (informative state lines such as "unsaved changes"
+  are fine), colour only for what needs attention, filters behind a
   Filters button, and no product-specific branding (default profile keys `claude_*` display as
   Chat/Developer via `shared.ts`). M4 proposal approval views
   are still to come. Script/proposal/log tools, options-flow profile/clients/scripts/import-export, and most M2+

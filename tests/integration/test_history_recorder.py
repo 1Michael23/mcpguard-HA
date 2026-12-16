@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import time
 from typing import Any
 
 import pytest
@@ -97,16 +98,44 @@ async def test_statistics_span_years_and_pages(hass: HomeAssistant, client: Any,
     assert 3 <= len(daily["structuredContent"]["series"][0]["rows"]) <= 4
 
 
-async def test_bucketed_history_without_statistics(hass: HomeAssistant, client: Any, token: str) -> None:
-    for value in ("10", "20", "30"):
-        hass.states.async_set("sensor.power", value, {"unit_of_measurement": "W"})
-        await hass.async_block_till_done()
+async def test_bucketed_history_without_statistics(
+    hass: HomeAssistant, client: Any, token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R4: bucketed fallback weights means by hold time and carries the last value forward."""
+    end = dt_util.utcnow() - timedelta(minutes=1)  # after the fixture's initial state
+    start = end - timedelta(hours=3)
+    clock = {"ts": start.timestamp()}  # states are stamped with time.time()
+    monkeypatch.setattr(time, "time", lambda: clock["ts"])
+
+    def advance(delta: timedelta) -> None:
+        clock["ts"] += delta.total_seconds()
+
+    advance(timedelta(minutes=30))
+    hass.states.async_set("sensor.power", "10", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    advance(timedelta(hours=1))
+    hass.states.async_set("sensor.power", "20", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    advance(timedelta(hours=1))
+    hass.states.async_set("sensor.power", "30", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
     await async_wait_recording_done(hass)
-    got = await call(client, token, "get_history", {"entity_id": "sensor.power", "hours": 2, "resolution": "hour"})
+    got = await call(
+        client,
+        token,
+        "get_history",
+        {"entity_id": "sensor.power", "start": start.isoformat(), "end": end.isoformat(), "resolution": "hour"},
+    )
     (series,) = got["structuredContent"]["series"]
     assert series["source"] == "history"
     assert series["columns"] == ["t", "mean", "min", "max"]
-    assert series["rows"][-1][1:] == [40.0, 10.0, 100.0]  # 100 is the state the fixture set first
+    # Each value is held for 30 minutes; buckets without a change carry the last value forward,
+    # so the weighted means are 10, (10+20)/2 and (20+30)/2.
+    assert [row[1:] for row in series["rows"]] == [
+        [10.0, 10.0, 10.0],
+        [15.0, 10.0, 20.0],
+        [25.0, 20.0, 30.0],
+    ]
 
 
 async def test_queries_are_bounded_by_the_point_budget(

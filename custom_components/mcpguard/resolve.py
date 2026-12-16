@@ -38,57 +38,53 @@ def reject_templates(value: str) -> str:
     return value
 
 
+def _check_raw(raw: object, kind: str) -> str:
+    if not isinstance(raw, str):
+        raise TargetError(f"{kind}s must be strings")
+    raw = reject_templates(raw)
+    if not raw.isascii():
+        # Before lower(): some look-alikes lower-case to ASCII (KELVIN SIGN -> "k").
+        raise TargetError(f"{kind}s must be ASCII")
+    return raw
+
+
+def _normalise_ids(
+    values: Iterable[str],
+    kind: str,
+    pattern: re.Pattern[str],
+    *,
+    split: bool = False,
+    max_len: int | None = None,
+) -> list[str]:
+    out: list[str] = []
+    for raw in values:
+        checked = _check_raw(raw, kind)
+        for part in checked.split(",") if split else (checked,):
+            rid = part.strip().lower()
+            if rid in _MATCH_ALL:
+                raise TargetError("'all' and 'none' are not allowed")
+            if max_len is not None and len(rid) > max_len:
+                raise TargetError(f"{kind} must be at most {max_len} characters")
+            if not pattern.match(rid):
+                raise TargetError(f"malformed {kind}")
+            if rid in out:
+                raise TargetError(f"duplicate {kind}")
+            out.append(rid)
+    return out
+
+
 def normalise_entity_ids(values: Iterable[str]) -> list[str]:
     """Return normalised IDs. Raises `TargetError` for templates, all/none or duplicates.
 
     IDs that are well-formed but unknown are kept; the caller counts them as
     `not_visible` without saying which (§9.3).
     """
-    out: list[str] = []
-    seen: set[str] = set()
-    for raw in values:
-        if not isinstance(raw, str):
-            raise TargetError("entity IDs must be strings")
-        if any(t in raw for t in _TEMPLATE):
-            raise TargetError("templates are not allowed")
-        if not raw.isascii():
-            # Before lower(): some look-alikes lower-case to ASCII (KELVIN SIGN -> "k").
-            raise TargetError("entity IDs must be ASCII")
-        for part in raw.split(","):
-            eid = part.strip().lower()
-            if not eid:
-                raise TargetError("malformed entity ID")
-            if eid in _MATCH_ALL:
-                raise TargetError("'all' and 'none' are not allowed")
-            if len(eid) > 255:
-                raise TargetError("entity ID must be at most 255 characters")
-            if not ENTITY_ID.match(eid):
-                raise TargetError("malformed entity ID")
-            if eid in seen:
-                raise TargetError("duplicate entity ID")
-            seen.add(eid)
-            out.append(eid)
-    return out
+    return _normalise_ids(values, "entity ID", ENTITY_ID, split=True, max_len=255)
 
 
 def normalise_registry_ids(values: Iterable[str]) -> list[str]:
     """Area, device, label and floor IDs: same rules as entity IDs, slug-shaped (§11.2)."""
-    out: list[str] = []
-    for raw in values:
-        if not isinstance(raw, str):
-            raise TargetError("IDs must be strings")
-        reject_templates(raw)
-        if not raw.isascii():
-            raise TargetError("IDs must be ASCII")
-        rid = raw.strip().lower()
-        if rid in _MATCH_ALL:
-            raise TargetError("'all' and 'none' are not allowed")
-        if not REGISTRY_ID.match(rid):
-            raise TargetError("malformed ID")
-        if rid in out:
-            raise TargetError("duplicate ID")
-        out.append(rid)
-    return out
+    return _normalise_ids(values, "ID", REGISTRY_ID)
 
 
 @dataclass
@@ -149,13 +145,9 @@ def resolve_target(hass: HomeAssistant, target: dict[str, list[str]], domains: I
         if relevant and entity_id not in found:
             found.append(entity_id)
 
-    for entity_id in sorted(res.explicit):
-        if hass.states.get(entity_id) is None:
-            res.missing += 1
-        else:
-            add(entity_id, 0, True, frozenset())
-    for entity_id in sorted(selected.indirectly_referenced):
-        add(entity_id, 0, False, frozenset())
+    for ids, direct in ((res.explicit, True), (selected.indirectly_referenced, False)):
+        for entity_id in sorted(ids):
+            add(entity_id, 0, direct, frozenset())
     res.entities = sorted(found)
     return res
 

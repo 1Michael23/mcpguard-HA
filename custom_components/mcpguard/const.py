@@ -145,12 +145,8 @@ DENIED_COVER_CLASSES: Final = frozenset({"garage", "gate", "door"})
 
 TEXT: Final[dict[str, str]] = {
     "deny": "Blocked by policy. Do not retry through other tools; explain this to the user.",
-    "pending": (
-        "Waiting for approval on the owner's phone. Ask the user to check their phone, then call get_proposal."
-    ),
-    "quiet": (
-        "The owner is unavailable (quiet mode); only some entities can be used now. Tell the user; do not retry."
-    ),
+    "pending": "Waiting for approval on the owner's phone. Ask the user to check their phone, then call get_proposal.",
+    "quiet": "The owner is unavailable (quiet mode); only some entities can be used now. Tell the user; do not retry.",
     "locked": (
         "MCP Guard is locked for this client, so only some entities can be used. The owner can unlock it from "
         "their phone or in Home Assistant; tell the user and try again after they do."

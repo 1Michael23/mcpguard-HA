@@ -28,6 +28,12 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 
+_INIT_INFO = {
+    "capabilities": {"tools": {"listChanged": False}},
+    "serverInfo": {"name": "mcpguard-ha", "title": NAME, "version": VERSION},
+    "instructions": SERVER_INSTRUCTIONS,
+}
+
 
 class JsonRpcError(Exception):
     """An error that must be returned as a JSON-RPC error object."""
@@ -63,26 +69,16 @@ async def handle(rt: Runtime, conn: Connection, msg: Any, source_ip: str | None)
     id_ = msg["id"]
     if not _valid_id(id_):
         return error(None, INVALID_REQUEST, "invalid id")
-    raw_params = msg.get("params")
-    if raw_params is None:
-        params: dict[str, Any] = {}
-    elif not isinstance(raw_params, dict):
+    params = msg.get("params")
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
         return error(id_, INVALID_PARAMS, "params must be an object")
-    else:
-        params = raw_params
 
     if method == "initialize":
         requested = params.get("protocolVersion")
         version = requested if requested in SUPPORTED_VERSIONS else LATEST
-        return result(
-            id_,
-            {
-                "protocolVersion": version,
-                "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "mcpguard-ha", "title": NAME, "version": VERSION},
-                "instructions": SERVER_INSTRUCTIONS,
-            },
-        )
+        return result(id_, {"protocolVersion": version, **_INIT_INFO})
     if method == "ping":
         return result(id_, {})
     if method == "tools/list":

@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 from collections import deque
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
+from homeassistant.core import HomeAssistant
 
 from custom_components.mcpguard.audit import (
     MAX_RECORDS,
     AuditFlushError,
     AuditLog,
     AuditRecord,
-    _AuditStore,
+    _append_lines,
+    _AuditFile,
+    _read_lines,
     redact_args,
 )
 from custom_components.mcpguard.const import TEXT
@@ -125,25 +130,71 @@ async def test_non_object_arguments_is_invalid_arguments(arguments: Any) -> None
     assert [(r.tool, r.outcome) for r in rt.audit.records] == [("whoami", "invalid_arguments")]
 
 
-async def test_audit_store_propagates_write_error() -> None:
-    """HA's Store swallows WriteError; the audit store re-raises a distinct error for P6."""
-    from unittest.mock import patch
+def test_audit_lines_round_trip_and_repair_torn_tail(tmp_path: Path) -> None:
+    path = str(tmp_path / "audit.jsonl")
+    _append_lines(path, '{"id": "a_1"}\n{"id": "a_2"}\n')
+    with open(path, "a", encoding="utf-8") as fdesc:
+        fdesc.write('{"id": "a_3", "trunc')  # crash mid-append
+    assert _read_lines(path) == [{"id": "a_1"}, {"id": "a_2"}]
+    assert Path(path).read_text(encoding="utf-8") == '{"id": "a_1"}\n{"id": "a_2"}\n'
+    _append_lines(path, '{"id": "a_4"}\n')
+    assert [raw["id"] for raw in _read_lines(path)] == ["a_1", "a_2", "a_4"]
 
-    from homeassistant.helpers.storage import Store
-    from homeassistant.util.file import WriteError
 
-    async def fail_write(self: Any, data: Any) -> None:
-        raise WriteError("disk full")
+async def test_audit_file_propagates_write_error(tmp_path: Path) -> None:
+    """P6: write errors must reach the caller as AuditFlushError."""
 
-    store = object.__new__(_AuditStore)
-    with patch.object(Store, "_async_write_data", fail_write), pytest.raises(AuditFlushError, match="disk full"):
-        await store._async_write_data({})
+    async def run_in_executor(func: Any, *args: Any) -> Any:
+        return func(*args)
+
+    hass = SimpleNamespace(
+        config=SimpleNamespace(path=lambda *parts: str(tmp_path)),  # a directory: opening it for append fails
+        async_add_executor_job=run_in_executor,
+    )
+    with pytest.raises(AuditFlushError):
+        await _AuditFile(hass).async_append("{}\n")
+
+
+async def test_audit_log_appends_lines_dedupes_on_reload_and_compacts(hass: HomeAssistant) -> None:
+    log = AuditLog(hass)
+    await log.async_load()
+    rec = AuditRecord(tool="whoami")
+    await log.begin(rec, flush=True)  # pre-action line is on disk immediately
+    log.finish(rec, decision="allow", outcome="ok")
+    await log.async_flush()
+    path = hass.config.path(".storage", "mcpguard.audit")
+    lines = [raw for raw in Path(path).read_text(encoding="utf-8").splitlines() if raw]
+    assert len(lines) == 2
+    assert '"outcome":"received"' in lines[0]
+    assert '"outcome":"ok"' in lines[1]
+
+    reloaded = AuditLog(hass)
+    await reloaded.async_load()
+    assert [(r.id, r.outcome) for r in reloaded.records] == [(rec.id, "ok")]
+
+    # A follow-up event only appends one line; compaction rewrites the buffer alone.
+    reloaded._file_records = MAX_RECORDS * 2  # force the compaction threshold
+    reloaded.event("connection_created", connection_id="c_1")
+    await reloaded.async_flush()
+    compacted = [raw for raw in Path(path).read_text(encoding="utf-8").splitlines() if raw]
+    assert len(compacted) == len(reloaded.records) == 2
+
+
+class _Bus:
+    def __init__(self) -> None:
+        self.fired: list[tuple[str, dict[str, Any]]] = []
+
+    def async_fire(self, event_type: str, event_data: dict[str, Any]) -> None:
+        self.fired.append((event_type, event_data))
 
 
 def _bare_audit_log() -> AuditLog:
     log = AuditLog.__new__(AuditLog)
     log.records = deque(maxlen=MAX_RECORDS)
+    log._pending = deque()
+    log._token = 0
     log._listeners = []
+    log.hass = SimpleNamespace(bus=_Bus())
     return log
 
 
@@ -159,6 +210,10 @@ async def test_begin_flush_failure_propagates_and_marks_record(monkeypatch: pyte
         await log.begin(rec, flush=True)
     assert log.records[-1] is rec
     assert (rec.decision, rec.rule, rec.outcome) == ("deny", "audit_unavailable", "audit_unavailable")
+    # The deny still reaches automations (the decision bus event).
+    assert [(t, d["decision"], d["rule"]) for t, d in log.hass.bus.fired] == [
+        ("mcpguard_decision", "deny", "audit_unavailable")
+    ]
 
 
 def test_finish_survives_schedule_and_listener_failures(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,9 +229,11 @@ def test_finish_survives_schedule_and_listener_failures(monkeypatch: pytest.Monk
     monkeypatch.setattr(log, "_schedule", fail_schedule)
     log._listeners = [bad_listener, seen.append]
     rec = AuditRecord(tool="get_state")
-    log.finish(rec, outcome="ok")
+    log.finish(rec, decision="allow", outcome="ok")
     assert rec.outcome == "ok"
     assert seen == [rec]
+    # The decision bus event fires even though a listener and the schedule save failed.
+    assert [(t, d["decision"]) for t, d in log.hass.bus.fired] == [("mcpguard_decision", "allow")]
 
 
 async def test_event_and_begin_survive_schedule_failures(monkeypatch: pytest.MonkeyPatch) -> None:

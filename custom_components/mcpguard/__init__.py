@@ -70,19 +70,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: McpGuardConfigEntry) -> 
 
     try:
         policy, policy_error = parse_policy(dict(entry.options)), None
-        ir.async_delete_issue(hass, DOMAIN, "policy_invalid")
+        _set_issue(hass, "policy_invalid", False, ir.IssueSeverity.ERROR)
     except PolicyError as err:
         policy, policy_error = None, str(err)
         _LOGGER.error("MCP Guard policy is invalid, denying everything: %s", err)
-        ir.async_create_issue(
-            hass,
-            DOMAIN,
-            "policy_invalid",
-            is_fixable=False,
-            severity=ir.IssueSeverity.ERROR,
-            translation_key="policy_invalid",
-            translation_placeholders={"error": str(err)[:200]},
-        )
+        _set_issue(hass, "policy_invalid", True, ir.IssueSeverity.ERROR, {"error": str(err)[:200]})
 
     store = TokenStore(hass)
     await store.async_load()
@@ -211,20 +203,36 @@ async def _startup_checks(hass: HomeAssistant, rt: Runtime) -> None:
     _check_external_url(hass, rt)
     _check_approvers(hass, rt)
     await _check_prm_route(hass, rt)
-    if hass.config_entries.async_entries("mcp_server"):
-        ir.async_create_issue(
-            hass,
-            DOMAIN,
-            "builtin_mcp_enabled",
-            is_fixable=False,
-            severity=ir.IssueSeverity.WARNING,
-            translation_key="builtin_mcp_enabled",
-        )
-    else:
-        ir.async_delete_issue(hass, DOMAIN, "builtin_mcp_enabled")
+    _set_issue(
+        hass,
+        "builtin_mcp_enabled",
+        bool(hass.config_entries.async_entries("mcp_server")),
+        ir.IssueSeverity.WARNING,
+    )
 
 
-def _valid_external_url(url: object) -> bool:
+def _set_issue(
+    hass: HomeAssistant,
+    issue_id: str,
+    active: bool,
+    severity: ir.IssueSeverity,
+    placeholders: dict[str, str] | None = None,
+) -> None:
+    if not active:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id,
+        is_fixable=False,
+        severity=severity,
+        translation_key=issue_id,
+        translation_placeholders=placeholders,
+    )
+
+
+def _valid_external_url(url: object, *, reject_credentials: bool = False) -> bool:
     if not isinstance(url, str) or not url.strip():
         return False
     try:
@@ -234,6 +242,7 @@ def _valid_external_url(url: object) -> bool:
     return (
         parsed.scheme == "https"
         and bool(parsed.hostname)
+        and not (reject_credentials and (parsed.username is not None or parsed.password is not None))
         and parsed.path in ("", "/")
         and not parsed.query
         and not parsed.fragment
@@ -242,16 +251,11 @@ def _valid_external_url(url: object) -> bool:
 
 def _check_external_url(hass: HomeAssistant, rt: Runtime) -> None:
     """§14.7: without an external HTTPS URL Claude cannot reach MCP Guard."""
-    if _valid_external_url(rt.entry.data.get(CONF_EXTERNAL_URL)):
-        ir.async_delete_issue(hass, DOMAIN, "no_external_url")
-        return
-    ir.async_create_issue(
+    _set_issue(
         hass,
-        DOMAIN,
         "no_external_url",
-        is_fixable=False,
-        severity=ir.IssueSeverity.ERROR,
-        translation_key="no_external_url",
+        not _valid_external_url(rt.entry.data.get(CONF_EXTERNAL_URL)),
+        ir.IssueSeverity.ERROR,
     )
 
 
@@ -262,17 +266,12 @@ def _check_ha_version(hass: HomeAssistant) -> None:
         supported = AwesomeVersion(version) >= AwesomeVersion(MIN_HA_VERSION)
     except AwesomeVersionException:
         supported = False
-    if supported:
-        ir.async_delete_issue(hass, DOMAIN, "unsupported_ha")
-        return
-    ir.async_create_issue(
+    _set_issue(
         hass,
-        DOMAIN,
         "unsupported_ha",
-        is_fixable=False,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key="unsupported_ha",
-        translation_placeholders={"version": version, "min_version": MIN_HA_VERSION},
+        not supported,
+        ir.IssueSeverity.WARNING,
+        {"version": version, "min_version": MIN_HA_VERSION},
     )
 
 
@@ -280,15 +279,13 @@ def _approver_reported_since(hass: HomeAssistant, entry: ConfigEntry, cutoff: da
     """Whether a mobile_app device has reported to HA at or after cutoff."""
     device_registry = dr.async_get(hass)
     entity_registry = er.async_get(hass)
-    entities = list(er.async_entries_for_config_entry(entity_registry, entry.entry_id))
+    entity_ids = {e.entity_id for e in er.async_entries_for_config_entry(entity_registry, entry.entry_id)}
     for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id):
-        entities.extend(er.async_entries_for_device(entity_registry, device.id, include_disabled_entities=True))
-    seen: set[str] = set()
-    for registry_entry in entities:
-        if registry_entry.entity_id in seen:
-            continue
-        seen.add(registry_entry.entity_id)
-        state = hass.states.get(registry_entry.entity_id)
+        entity_ids.update(
+            e.entity_id for e in er.async_entries_for_device(entity_registry, device.id, include_disabled_entities=True)
+        )
+    for entity_id in entity_ids:
+        state = hass.states.get(entity_id)
         if state is not None and max(state.last_reported, state.last_updated) >= cutoff:
             return True
     modified_at = getattr(entry, "modified_at", None)
@@ -300,16 +297,11 @@ def _check_approvers(hass: HomeAssistant, rt: Runtime) -> None:
     cutoff = dt_util.utcnow() - timedelta(days=APPROVER_REPORT_DAYS)
     configured = set(rt.entry.data.get(CONF_APPROVER_DEVICES) or [])
     entries = [entry for entry in hass.config_entries.async_entries("mobile_app") if entry.entry_id in configured]
-    if entries and any(_approver_reported_since(hass, entry, cutoff) for entry in entries):
-        ir.async_delete_issue(hass, DOMAIN, "no_approvers")
-        return
-    ir.async_create_issue(
+    _set_issue(
         hass,
-        DOMAIN,
         "no_approvers",
-        is_fixable=False,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key="no_approvers",
+        not (entries and any(_approver_reported_since(hass, entry, cutoff) for entry in entries)),
+        ir.IssueSeverity.WARNING,
     )
 
 
@@ -319,11 +311,10 @@ def _handler_uses_prm_view(handler: object) -> bool:
         return True
     for cell in getattr(handler, "__closure__", None) or ():
         try:
-            value = cell.cell_contents
+            if isinstance(cell.cell_contents, oauth.PrmWellKnownView):
+                return True
         except ValueError:
             continue
-        if isinstance(value, oauth.PrmWellKnownView):
-            return True
     return False
 
 
@@ -348,13 +339,4 @@ async def _check_prm_route(hass: HomeAssistant, rt: Runtime) -> None:
     rt.metadata_fallback = not owned
     if rt.metadata_fallback:
         _LOGGER.warning("%s is served by %s, using the fallback metadata location", PRM_WELL_KNOWN, canonical)
-        ir.async_create_issue(
-            hass,
-            DOMAIN,
-            "metadata_fallback",
-            is_fixable=False,
-            severity=ir.IssueSeverity.WARNING,
-            translation_key="metadata_fallback",
-        )
-    else:
-        ir.async_delete_issue(hass, DOMAIN, "metadata_fallback")
+    _set_issue(hass, "metadata_fallback", rt.metadata_fallback, ir.IssueSeverity.WARNING)

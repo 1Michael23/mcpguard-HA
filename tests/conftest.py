@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass, field
 import hashlib
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -65,6 +66,15 @@ def expected_lingering_timers() -> bool:
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations: Any) -> None:
     return None
+
+
+@pytest.fixture(autouse=True)
+def clean_audit_file(hass: HomeAssistant) -> Any:
+    """The audit store appends to a real file in the shared test config dir; start each test empty."""
+    path = Path(hass.config.path(".storage", f"{DOMAIN}.audit"))
+    path.unlink(missing_ok=True)
+    yield
+    path.unlink(missing_ok=True)
 
 
 @dataclass
