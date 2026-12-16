@@ -36,6 +36,11 @@ and those things are never exposed.
 - [ ] Phone approval of `AI ask` actions (refused for now)
 - [ ] `run_script` tool for allowlisted scripts
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as described in
+[SECURITY.md](SECURITY.md).
+
 ## Credits
 
 The icon combines `shield` and `hub` from [Material Design Icons](https://pictogrammers.com/library/mdi/)

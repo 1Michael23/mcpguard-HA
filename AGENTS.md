@@ -18,6 +18,8 @@ Streamable HTTP endpoint, an audit log, and a kill switch.
   backlog (U1…) and decisions needed. Read it before starting work; update it when
   milestone state changes or you find or fix a backlog item. Do not start new
   planning files: add to `STATUS.md` (live state) or the plan (specification).
+- `CONTRIBUTING.md` (setup, checks, pull requests, the release steps and Marketplace
+  rules) and `SECURITY.md` (private reporting through GitHub, scope).
 - `README.md` (user-facing overview) and `CHANGELOG.md` (keep `[Unreleased]`
   current when behaviour changes).
 - `spike/README.md` — M0 spike assumptions and real-instance results. The spike is
@@ -35,7 +37,7 @@ the inputs pinned in `flake.lock`, fetched as hash-checked tarballs. Do not use
 `nix develop path:.`; it copies ignored files (spike tokens) into the world-readable store.
 
 ```sh
-nix-shell --run 'ruff check custom_components tests && ruff format --check custom_components tests && mypy custom_components && mypy --strict custom_components/mcpguard && pytest tests -q'
+nix-shell --run 'ruff check custom_components tests tools && ruff format --check custom_components tests tools && mypy custom_components && mypy --strict custom_components/mcpguard && pytest tests -q'
 ```
 
 Panel checks and rebuild (commit the rebuilt `custom_components/mcpguard/panel/mcpguard-panel.js`):
@@ -47,8 +49,8 @@ nix-shell --run 'cd frontend && npm run check && npm run build'
 Useful variants:
 
 ```sh
-nix-shell --run 'ruff check custom_components tests'
-nix-shell --run 'ruff format --check custom_components tests'
+nix-shell --run 'ruff check custom_components tests tools'
+nix-shell --run 'ruff format --check custom_components tests tools'
 nix-shell --run 'mypy custom_components'
 nix-shell --run 'mypy --strict custom_components/mcpguard'
 nix-shell --run 'pytest tests -q'
@@ -103,6 +105,8 @@ before running a real-instance test of `mcpguard`.
   remove the case from `PENDING`; `test_every_case_is_tracked` enforces that every
   plan case has one or the other. `spike/` is excluded from the main test and lint
   commands.
+- `tools/` — contributor tools, linted with the rest: `demo/` (scratch HA for UX checks and
+  README screenshots) and `brand/` (logo generator).
 - `websocket.py` `mcpguard/status` feeds the panel's header and alerts (connector URL,
   kill switch looked up by unique ID, open repairs).
   `mcpguard/audit/query` also returns `facets` (distinct clients/tools, capped) for the
@@ -197,13 +201,20 @@ before running a real-instance test of `mcpguard`.
   (AI never label, not exposed to voice assistants).
 - The panel renders `ha-menu-button` when `narrow`; keep it, as HA hides the
   sidebar on phones.
-- A local end-to-end run (scratch HA with `demo:` and a fake Companion phone whose
-  push URL is a local capture server, then the real config flow over REST, and
-  screenshots via headless Chromium CDP) worked well for UX checks. `ha-spike` is
-  not needed for it. For README screenshots, use a realistic house (template entities with
-  `unique_id`, areas, renamed demo devices, `customize:` for state-only demo entities) and neutral
-  agent names; OAuth agents need a scratch *copy* of the integration whose `fetch_cimd` and
-  `DEFAULT_CLIENTS` are patched. Never patch the real integration for this.
+- UX checks and README screenshots use the demo instance in `tools/demo/` (see its README):
+  a scratch HA with `demo:`, a fake Companion phone whose push URL is a local capture server, the
+  real config flow over REST, and screenshots via headless Chromium CDP. It patches a *copy* of the
+  integration for neutral agent names; never patch the real integration for this. Start its HA
+  from the dev shell: nixpkgs' bare `hass` lacks the frontend, and the panel then answers 404.
+- The logo (`brand/*.png` and `mcpguard:logo` in `panel/icons.js`) comes from
+  `tools/brand/make_logo.py`; regenerate rather than edit by hand. `icons.js` is registered with
+  `frontend.add_extra_js_url` so the sidebar and entities can use the icon on every page;
+  `hass.data[frontend.DATA_EXTRA_MODULE_URL]` is a `UrlManager` (check `.urls` in tests).
+- Approval notifications carry `url` (iOS) and `clickAction` (Android): a plain tap opens the
+  panel, while the action buttons appear only on a long-press. Keep the tap target, or a tap
+  leaves the request unanswerable from the phone.
+- Never type invisible characters (zero-width, bidi controls) into files; write escapes through a
+  script. `tests/unit/test_source_hygiene.py` fails on them.
 - Connection requests and the CIMD cache are currently **in memory**, not in
   `.storage` as plan §16 describes; they are lost on restart. This is a known open
   decision: persist them or update the plan.
@@ -228,7 +239,9 @@ before running a real-instance test of `mcpguard`.
 
 The GitHub repository (`1Michael23/mcpguard-HA`) uses SHA-256 object IDs (GitHub
 preview), and every commit is GPG-signed. Pushes there do not start GitHub Actions yet;
-run the `Validate` workflow with `gh workflow run Validate` before a release.
+run the `Validate` workflow with `gh workflow run Validate` before a release (steps in
+`CONTRIBUTING.md`). Marketplace installs must use release tags: it cannot download a 64-character
+commit ID.
 
 Never add `Co-Authored-By`, "Generated with Claude Code", `Claude-Session`, or any
 other AI attribution to commit messages or pull request descriptions.

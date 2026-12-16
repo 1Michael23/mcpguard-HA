@@ -133,7 +133,7 @@ The primary threat is a **well-meaning agent that is fooled or wrong**, not a ho
 
 - Attackers with HA admin, shell on the HA host, or App API access.
 - Compromise of Anthropic's or Nabu Casa's infrastructure beyond token leakage.
-- The flat home network. HA compromise reaching Proxmox and TrueNAS is solved by segmentation.
+- The flat home network. HA compromise reaching other machines on the home network is solved by segmentation.
 - Bugs in Home Assistant core. Keep HA patched; Nabu Casa already cuts remote access for versions with known critical flaws.
 
 ### 4.4 Security properties (must hold)

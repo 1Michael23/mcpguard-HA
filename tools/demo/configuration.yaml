@@ -1,0 +1,76 @@
+default_config:
+homeassistant:
+  customize:
+    camera.demo_camera:
+      friendly_name: Doorbell camera
+    lock.front_door:
+      friendly_name: Front door lock
+    light.kitchen_lights:
+      friendly_name: Kitchen lights
+    sensor.outside_temperature:
+      friendly_name: Outside temperature
+    sensor.outside_humidity:
+      friendly_name: Outside humidity
+demo:
+http:
+  server_host: 127.0.0.1
+  server_port: 18123
+logger:
+  default: warning
+scene: !include scenes.yaml
+template:
+  - sensor:
+      - name: Sump pump power
+        unique_id: demo_sump_pump_power
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        state: "{{ 410 if now().minute % 20 < 2 else 0 }}"
+      - name: Sump pit level
+        unique_id: demo_sump_pit_level
+        unit_of_measurement: cm
+        state_class: measurement
+        state: "{{ (14 + (now().minute % 20) * 0.7) | round(1) }}"
+      - name: Basement humidity
+        unique_id: demo_basement_humidity
+        unit_of_measurement: "%"
+        device_class: humidity
+        state_class: measurement
+        state: "58"
+      - name: Garden soil moisture
+        unique_id: demo_garden_soil_moisture
+        unit_of_measurement: "%"
+        device_class: moisture
+        state_class: measurement
+        state: "34"
+      - name: Hot water temperature
+        unique_id: demo_hot_water_temperature
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        state: "61.5"
+      - name: Solar production
+        unique_id: demo_solar_production
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        state: "1840"
+      - name: Bedroom temperature
+        unique_id: demo_bedroom_temperature
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        state: "19.5"
+  - binary_sensor:
+      - name: Sump pump running
+        unique_id: demo_sump_pump_running
+        device_class: running
+        state: "{{ states('sensor.sump_pump_power') | float(0) > 50 }}"
+      - name: Basement leak
+        unique_id: demo_basement_leak
+        device_class: moisture
+        state: "off"
+      - name: Front door
+        unique_id: demo_front_door_contact
+        device_class: door
+        state: "off"

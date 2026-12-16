@@ -88,7 +88,7 @@ Done:
 
 Remaining:
 
-- `SECURITY.md` (needs a contact address). `LICENSE` is done: Apache-2.0, chosen 2026-12-16.
+- `SECURITY.md` done (2026-12-16): GitHub private vulnerability reporting, enabled. `LICENSE` is done: Apache-2.0, chosen 2026-12-16.
 - Short live check of L1 on the real instance at the next milestone burst (ask first): re-run the preset preview and confirm the ask count is sensible.
 - Decisions 1–3 below.
 
@@ -152,6 +152,6 @@ Remaining:
 
 ## Run checks
 
-`nix-shell --run 'ruff check custom_components tests && ruff format --check custom_components tests && mypy custom_components && mypy --strict custom_components/mcpguard && pytest tests -q'`
+`nix-shell --run 'ruff check custom_components tests tools && ruff format --check custom_components tests tools && mypy custom_components && mypy --strict custom_components/mcpguard && pytest tests -q'`
 
 `nix-shell --run 'cd frontend && npm run check && npm run build'`

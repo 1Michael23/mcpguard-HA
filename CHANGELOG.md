@@ -5,6 +5,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `SECURITY.md` (private reporting through GitHub) and `CONTRIBUTING.md` (setup, checks, release
+  steps).
+- `tools/demo/`: a scratch Home Assistant with a realistic house, for UX checks and the README
+  screenshots. `tools/brand/make_logo.py` regenerates the logo.
+- A test that fails on invisible formatting characters in the source.
+
+### Fixed
+
+- The M0 spike's sanitising regex held literal zero-width and bidi characters; they are escapes
+  now.
+
 ## [0.1.1] — 2026-12-16
 
 ### Fixed

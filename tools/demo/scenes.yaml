@@ -1,0 +1,4 @@
+- id: goodnight
+  name: Goodnight
+  entities:
+    select.mcpguard_mode: quiet

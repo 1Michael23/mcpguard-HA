@@ -29,7 +29,7 @@ from .obs import request_facts
 from .oauth import NO_STORE
 
 MAX_BODY = 64 * 1024
-UNTRUSTED = re.compile(r"[\x00-\x1f\x7f​-‏‪-‮⁦-⁩]")
+UNTRUSTED = re.compile(r"[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 
 INSTRUCTIONS = (
     "You are connected to the MCP Guard M0 spike, a throwaway test server. "
