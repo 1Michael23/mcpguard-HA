@@ -1,6 +1,6 @@
 # Status
 
-Last updated 2026-12-16 (multi-agent audit). Branch `m1-connect-and-read`; remote `git@github.com:1Michael23/mcpguard-HA.git`.
+Last updated 2026-12-16 (multi-agent audit). Branch `main`; remote `git@github.com:1Michael23/mcpguard-HA.git`.
 
 This file is the single place for **progress, the prioritised roadmap and the backlog**.
 The specification is `mcpguard-ha-plan.md`; milestone definitions live in its §21.
